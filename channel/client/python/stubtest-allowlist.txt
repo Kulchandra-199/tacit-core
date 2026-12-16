@@ -1,0 +1,12 @@
+# mypy.stubtest allowlist for tacit_channel/__init__.pyi.
+# Type-only names: they exist for type checkers and are not runtime objects.
+tacit_channel.ChannelMode
+tacit_channel.Invite
+tacit_channel.JoinRequest
+tacit_channel.KeyStatus
+tacit_channel.Message
+tacit_channel.MessageMetadata
+tacit_channel.ParsedInvite
+tacit_channel.Part
+# Submodules have no stubs of their own; stubtest infers them from source. The public API is the package root.
+tacit_channel\.(crypto|vault|client)\..*

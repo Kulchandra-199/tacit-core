@@ -1,0 +1,16 @@
+node_modules/
+data/
+*.sqlite*
+owners.json
+deploy/certs/
+wrangler.jsonc
+.wrangler/
+__pycache__/
+*.egg-info/
+# tacit-channel vaults (README examples use ./.tacit) and local env files
+.tacit/
+.env
+.env.*
+.dev.vars
+dist/
+build/

@@ -1,0 +1,17 @@
+{
+  "title": "Unit Economics Checker",
+  "category": "Startups",
+  "kind": "work",
+  "access": "free",
+  "price": 0,
+  "tagline": "Checks the business-model math in your startup or project.",
+  "catches": "CAC that ignores channel reality, and margins that ignore returns or discounts.",
+  "stops": "The numbers are going to real investors.",
+  "try_in": "Your model's assumptions",
+  "try_out": "Broken assumptions, a realistic range, a sanity check",
+  "owner": {
+    "role": "Finance / VC faculty",
+    "status": "pending"
+  },
+  "try": "Check my unit economics"
+}

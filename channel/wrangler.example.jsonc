@@ -1,0 +1,16 @@
+{
+  // Standalone deployment of channels: one Worker and one D1 database on your own Cloudflare account.
+  // Copy to wrangler.jsonc, put your database_id below, then see README.md "Self-host".
+  "name": "channels",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  // Hourly: delete messages older than 24 hours (read messages go at once), old codes and stale join requests.
+  "triggers": { "crons": ["17 * * * *"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "channels", "database_id": "<your database id>", "migrations_dir": "migrations" }
+  ]
+  // Optional plain variable: "vars": { "CHANNEL_PUBLIC_URL": "https://channels.example.com" }
+  // Secret (never in this file): CHANNEL_OWNERS, set with `npx wrangler secret put CHANNEL_OWNERS`.
+}

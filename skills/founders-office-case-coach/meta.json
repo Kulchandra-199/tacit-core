@@ -1,0 +1,17 @@
+{
+  "title": "Founder's Office Case Coach",
+  "category": "Strategy",
+  "kind": "practice",
+  "access": "free",
+  "price": 0,
+  "tagline": "Pressure-tests your answer to a founder's office assignment.",
+  "catches": "Polished slides that skip the actual decision a founder needs.",
+  "stops": "The assignment uses a real company's confidential data.",
+  "try_in": "Your case approach",
+  "try_out": "The decision you missed, the gaps, a crisp recommendation",
+  "owner": {
+    "role": "Founder, ex-founder's office",
+    "status": "pending"
+  },
+  "try": "Pressure-test my founder's office assignment"
+}

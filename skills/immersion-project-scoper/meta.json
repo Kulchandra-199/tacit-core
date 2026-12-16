@@ -1,0 +1,17 @@
+{
+  "title": "Immersion Project Scoper",
+  "category": "Projects",
+  "kind": "work",
+  "access": "free",
+  "price": 0,
+  "tagline": "Turns a vague company brief into a clear 4-week project plan.",
+  "catches": "Scopes too broad to finish, and deliverables with no success metric.",
+  "stops": "The company's expectations conflict with academic requirements.",
+  "try_in": "The company's brief",
+  "try_out": "Problem statement, scope, weekly milestones, success metric",
+  "owner": {
+    "role": "Industry immersion mentor",
+    "status": "pending"
+  },
+  "try": "Scope this company project"
+}

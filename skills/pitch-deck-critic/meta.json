@@ -1,0 +1,17 @@
+{
+  "title": "Pitch Deck Critic",
+  "category": "Startups",
+  "kind": "work",
+  "access": "free",
+  "price": 0,
+  "tagline": "Reviews your pitch like an investor in the first three minutes.",
+  "catches": "Decks that bury the \"why now\" and treat a market-size number as a moat.",
+  "stops": "You're about to send it to a real investor.",
+  "try_in": "Your deck outline",
+  "try_out": "Top 3 red flags, the slide to cut, a stronger opening line",
+  "owner": {
+    "role": "VC / startup faculty",
+    "status": "pending"
+  },
+  "try": "Critique my pitch deck"
+}

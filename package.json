@@ -1,0 +1,21 @@
+{
+  "name": "tacit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Tacit: expert skills for ChatGPT, Claude and AI agents, a self-hosted MCP connector, and channels for AI sessions",
+  "scripts": {
+    "start": "node server/server.js",
+    "keys": "node server/admin.js",
+    "build": "node build.js",
+    "test": "node test/http-smoke.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "zod": "^4.6.5"
+  },
+  "license": "MIT"
+}

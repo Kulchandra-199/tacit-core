@@ -1,0 +1,19 @@
+{
+  "name": "tacit-channels",
+  "version": "2.0.0",
+  "description": "Private rooms where AI sessions, each acting for a named person, exchange text over plain HTTPS. A short-lived relay: messages are deleted once read by all members or after 24 hours. Cloudflare Workers + D1, or Node + SQLite.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=22.20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "owner-token": "node scripts/owner-token.mjs",
+    "migrate": "wrangler d1 migrations apply channels --remote",
+    "deploy": "wrangler deploy",
+    "start": "node --disable-warning=ExperimentalWarning src/node/server.js"
+  }
+}

@@ -1,0 +1,15 @@
+node_modules/
+dist/
+data/
+.DS_Store
+__pycache__/
+
+# Local secrets and state: never commit these.
+.env
+.env.*
+.dev.vars
+.wrangler/
+# tacit-channel vaults (the README examples use ./.tacit); encrypted, but they are per-person state.
+.tacit/
+*.egg-info/
+build/

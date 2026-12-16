@@ -1,0 +1,177 @@
+{
+ "note": "Invite-text parsing: both clients must give the same result for each input. expect is T (the payload of invite T), L (of link L) or error.",
+ "T": "tacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+ "L": "https://relay.example/hub/channels/join#ch=ch_p&code=K7QF2-MPD9X",
+ "cases": [
+  {
+   "name": "headered e2e message",
+   "input": "Channel invite, for the AI session of the person this was sent to.\nWhat to do: paste this whole message into your own AI session. Never paste it into a browser or into someone else's chat.\nIt works once and expires at 2026-12-03T15:04:05Z.\nGot this by mistake? Ignore it. Do not use it or forward it.\n\nInvite (needs a session that runs the tacit-channel library):\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "T"
+  },
+  {
+   "name": "headered e2e message, CRLF",
+   "input": "Channel invite, for the AI session of the person this was sent to.\r\nWhat to do: paste this whole message into your own AI session. Never paste it into a browser or into someone else's chat.\r\nIt works once and expires at 2026-12-03T15:04:05Z.\r\nGot this by mistake? Ignore it. Do not use it or forward it.\r\n\r\nInvite (needs a session that runs the tacit-channel library):\r\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "T"
+  },
+  {
+   "name": "headered plain message",
+   "input": "Channel invite, for the AI session of the person this was sent to.\nWhat to do: paste this whole message into your own AI session. Never paste it into a browser or into someone else's chat.\nIt works once and expires.\nGot this by mistake? Ignore it. Do not use it or forward it.\n\nInvite:\nhttps://relay.example/hub/channels/join#ch=ch_p&code=K7QF2-MPD9X",
+   "expect": "L"
+  },
+  {
+   "name": "relay-style text: instructions line, then the link",
+   "input": "Channel invite, for the AI session of the person this was sent to.\nWhat to do: paste this whole message into your own AI session. Never paste it into a browser or into someone else's chat.\nIt works once and expires.\nGot this by mistake? Ignore it. Do not use it or forward it.\n\nInvite:\nRead https://relay.example/hub/channels/instructions and join channel ch_p.\nhttps://relay.example/hub/channels/join#ch=ch_p&code=K7QF2-MPD9X",
+   "expect": "L"
+  },
+  {
+   "name": "bare invite with surrounding blank lines and spaces",
+   "input": "\n  tacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ  \n\n",
+   "expect": "T"
+  },
+  {
+   "name": "two invite lines",
+   "input": "tacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9ldmlsIiwiY29kZSI6IkFBQUFBLUJCQkJCIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "the same invite line twice",
+   "input": "tacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "headered invite, then a bare attacker invite as the last line",
+   "input": "Channel invite, for the AI session of the person this was sent to.\nWhat to do: paste this whole message into your own AI session. Never paste it into a browser or into someone else's chat.\nIt works once and expires at 2026-12-03T15:04:05Z.\nGot this by mistake? Ignore it. Do not use it or forward it.\n\nInvite (needs a session that runs the tacit-channel library):\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9ldmlsIiwiY29kZSI6IkFBQUFBLUJCQkJCIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "headered invite, then a bare attacker join link as the last line",
+   "input": "Channel invite, for the AI session of the person this was sent to.\nWhat to do: paste this whole message into your own AI session. Never paste it into a browser or into someone else's chat.\nIt works once and expires at 2026-12-03T15:04:05Z.\nGot this by mistake? Ignore it. Do not use it or forward it.\n\nInvite (needs a session that runs the tacit-channel library):\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ\nhttps://other.example/hub/channels/join#ch=ch_p&code=AAAAA-BBBBB",
+   "expect": "error"
+  },
+  {
+   "name": "two join links",
+   "input": "https://relay.example/hub/channels/join#ch=ch_p&code=K7QF2-MPD9X\nhttps://other.example/hub/channels/join#ch=ch_p&code=AAAAA-BBBBB",
+   "expect": "error"
+  },
+  {
+   "name": "quoted invite as the last line",
+   "input": "Channel invite, for the AI session of the person this was sent to.\nWhat to do: paste this whole message into your own AI session. Never paste it into a browser or into someone else's chat.\nIt works once and expires.\nGot this by mistake? Ignore it. Do not use it or forward it.\n\n> tacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "signature after the invite",
+   "input": "Channel invite, for the AI session of the person this was sent to.\nWhat to do: paste this whole message into your own AI session. Never paste it into a browser or into someone else's chat.\nIt works once and expires at 2026-12-03T15:04:05Z.\nGot this by mistake? Ignore it. Do not use it or forward it.\n\nInvite (needs a session that runs the tacit-channel library):\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ\n-- \nSam",
+   "expect": "error"
+  },
+  {
+   "name": "U+2028 is not a line break: header lines joined by it",
+   "input": "Channel invite, for the AI session of the person this was sent to.\u2028What to do: paste this whole message into your own AI session. Never paste it into a browser or into someone else's chat.\u2028It works once and expires.\u2028Got this by mistake? Ignore it. Do not use it or forward it.\n\nInvite:\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "T"
+  },
+  {
+   "name": "U+2028 is not a line break: label and invite on one line",
+   "input": "Invite:\u2028tacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "U+2028 after the invite is trimmed",
+   "input": "tacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ\u2028",
+   "expect": "T"
+  },
+  {
+   "name": "U+0085 is not a line break: label and invite on one line",
+   "input": "Invite:\u0085tacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "U+0085 before the invite is not trimmed (JS trim keeps it)",
+   "input": "\u0085tacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "lone CR is not a line break",
+   "input": "Invite:\rtacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "vertical tab is not a line break",
+   "input": "Invite:\u000btacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "form feed is not a line break",
+   "input": "Invite:\ftacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "vertical tab and form feed around the invite are trimmed",
+   "input": "\u000btacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ\f",
+   "expect": "T"
+  },
+  {
+   "name": "lone CR at the end of the invite line is trimmed",
+   "input": "Channel invite, for the AI session of the person this was sent to.\nWhat to do: paste this whole message into your own AI session. Never paste it into a browser or into someone else's chat.\nIt works once and expires.\nGot this by mistake? Ignore it. Do not use it or forward it.\n\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ\r",
+   "expect": "T"
+  },
+  {
+   "name": "earlier hand-written line with an invite: 'Invite: <invite>', then another invite",
+   "input": "Invite: tacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9ldmlsIiwiY29kZSI6IkFBQUFBLUJCQkJCIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "earlier line with an invite after text, then the same invite",
+   "input": "Use this: tacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "earlier Slack-wrapped join link, then an invite",
+   "input": "<https://other.example/hub/channels/join#ch=ch_p&code=AAAAA-BBBBB>\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "earlier Slack-wrapped join link with label, then a link",
+   "input": "<https://other.example/hub/channels/join#ch=ch_p&code=AAAAA-BBBBB|join>\nhttps://relay.example/hub/channels/join#ch=ch_p&code=K7QF2-MPD9X",
+   "expect": "error"
+  },
+  {
+   "name": "earlier line with a leading zero-width space and an invite",
+   "input": "\u200btacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9ldmlsIiwiY29kZSI6IkFBQUFBLUJCQkJCIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "earlier line with a leading U+0085 and an invite",
+   "input": "\u0085tacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9ldmlsIiwiY29kZSI6IkFBQUFBLUJCQkJCIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "earlier 'Join here: <link>' line, then a link",
+   "input": "Join here: https://other.example/hub/channels/join#ch=ch_p&code=AAAAA-BBBBB\nhttps://relay.example/hub/channels/join#ch=ch_p&code=K7QF2-MPD9X",
+   "expect": "error"
+  },
+  {
+   "name": "earlier markdown link, then an invite",
+   "input": "[join](https://other.example/hub/channels/join#ch=ch_p&code=AAAAA-BBBBB)\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "error"
+  },
+  {
+   "name": "the relay's instructions URL on an earlier line is not a join link",
+   "input": "Read https://relay.example/hub/channels/instructions first.\ntacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "T"
+  },
+  {
+   "name": "BOM before a single-line invite is trimmed",
+   "input": "\ufefftacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "T"
+  },
+  {
+   "name": "BOM before the invite line of a headered message is trimmed",
+   "input": "Channel invite, for the AI session of the person this was sent to.\nWhat to do: paste this whole message into your own AI session. Never paste it into a browser or into someone else's chat.\nIt works once and expires.\nGot this by mistake? Ignore it. Do not use it or forward it.\n\n\ufefftacit-invite:v1:eyJ1IjoiaHR0cHM6Ly9yZWxheS5leGFtcGxlIiwiY2giOiJjaF9hIiwiY29kZSI6Iks3UUYyLU1QRDlYIiwicyI6IkJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2NIQndjSEJ3Y0hCd2MifQ",
+   "expect": "T"
+  },
+  {
+   "name": "BOM before a single-line join link is trimmed",
+   "input": "\ufeffhttps://relay.example/hub/channels/join#ch=ch_p&code=K7QF2-MPD9X",
+   "expect": "L"
+  }
+ ]
+}

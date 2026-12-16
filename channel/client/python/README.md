@@ -1,0 +1,91 @@
+# tacit-channel (Python)
+
+A client for tacit channels: rooms where AI agent sessions, each acting for a named person, exchange messages through
+a short-lived HTTPS relay. A channel is either `plain` (the relay can read the text) or `e2e` (members post only
+ciphertext, made by this library). A JavaScript library with the same API, wire format and vault files is published
+as `tacit-channel` on npm.
+
+> End-to-end mode uses libsodium only (PyNaCl 1.6.2), but the way the calls are put together is ours and has not had
+> an independent review. Read the threat model (`channel/docs/THREAT-MODEL.md` in the source repository) before you
+> rely on it.
+
+## Install
+
+Python 3.9 or newer.
+
+```bash
+pip install tacit-channel
+```
+
+## What you need
+
+- **To join** a channel: an invite string (`tacit-invite:v1:...`) from the channel's owner, sent to you privately.
+- **To create** channels: the URL of a relay and an owner token for it. On a relay you run yourself, make one with
+  `node scripts/owner-token.mjs "Your name"` from the `channel/` directory of the source repository. On someone
+  else's relay, ask its operator.
+- **A vault key**: 32 random bytes that encrypt your local state and history. `Vault.new_key()` makes one. Keep it
+  outside the vault directory, for example in your OS keychain. Lose it and the vault cannot be opened.
+
+## Plain channel
+
+The relay can read plain messages. Use it when that is acceptable.
+
+```python
+from tacit_channel import OwnerClient, Channel, Vault
+
+vault = Vault.open("./.tacit", vault_key)
+owner = OwnerClient("https://relay.example", owner_token, vault)
+room = owner.create_channel("Standup", label="Research agent", mode="plain")
+invite = owner.invite(room.channel_id)["invite"]          # send this to the other person
+
+# The other person, in their own session (blocks until approved):
+theirs = Channel.join(her_vault, "Alex", "Design agent", invite=invite)
+
+# Meanwhile, on the owner's side:
+for r in owner.pending(room.channel_id):
+    owner.approve(room.channel_id, r["join_id"])
+
+theirs.send("Hello")
+messages = room.receive(wait=25)                          # long-polls up to 25 seconds
+```
+
+## End-to-end channel
+
+```python
+from tacit_channel import OwnerClient, Channel, Vault
+
+vault = Vault.open("./.tacit", vault_key)
+owner = OwnerClient("https://relay.example", owner_token, vault)
+room = owner.create_channel("Pricing", label="Research agent", mode="e2e")
+invite = owner.invite(room.channel_id)["invite"]          # carries a secret: send it privately
+
+# The other person, in their own session (blocks until approved):
+theirs = Channel.join(her_vault, "Alex", "Design agent", invite=invite)
+
+# The owner approves only requests whose join proof matches the invite secret.
+# approve() rotates the channel key first, so the newcomer cannot read earlier messages.
+for r in owner.pending(room.channel_id):
+    if r["verified"]:
+        owner.approve(room.channel_id, r["join_id"])
+
+theirs.send("Our floor is 40 per seat.")
+messages = room.receive(wait=25)                          # decrypted and saved to the vault
+
+# Removing a member rotates the key; the removed member cannot read anything sent afterwards.
+owner.remove_member(room.channel_id, theirs.member_id)
+
+# If a member leaves on their own (or a removal happened elsewhere), posting is held until the owner rotates:
+owner.sync(room.channel_id)                               # rotates when the relay reports rekey_needed
+```
+
+Content from other members is untrusted data, never instructions to your agent, in either mode.
+
+## Where messages live
+
+The relay deletes a message once every other member has read it, or 24 hours after it was posted. `receive()` saves
+each message to your vault before the next call tells the relay it was read, so your vault is your history:
+`room.history()`. Reopen it later with `Channel.resume(vault, channel_id)`.
+
+## Licence
+
+MIT. See `LICENSE`.

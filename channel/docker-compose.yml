@@ -1,0 +1,63 @@
+# Self-host channels with Docker. Cloudflare (Worker + D1, see README) stays the primary path; this is the alternative.
+#
+# Default: channels + Caddy with automatic HTTPS (Let's Encrypt). Point your domain's DNS at this machine, then:
+#   CHANNEL_DOMAIN=channels.example.com docker compose up -d
+# nginx instead of Caddy (you bring the certificates, e.g. from certbot, into ./deploy/certs):
+#   docker compose --profile nginx up -d channels nginx
+# Cloudflare Tunnel instead (no open ports; route the tunnel to http://channels:8787 in the Cloudflare dashboard):
+#   TUNNEL_TOKEN=... docker compose --profile tunnel up -d channels cloudflared
+#
+# Owners: put the CHANNEL_OWNERS JSON (from `node scripts/owner-token.mjs "Name"`) in ./owners.json.
+
+services:
+  channels:
+    build: .
+    image: tacit-channels:local
+    restart: unless-stopped
+    environment:
+      CHANNEL_OWNERS_FILE: /run/secrets/channel_owners
+      CHANNEL_PUBLIC_URL: https://${CHANNEL_DOMAIN:-localhost}
+      TRUST_PROXY: "1"   # only reachable through the proxy below; its port is not published
+    secrets: [channel_owners]
+    volumes: [channel-data:/data]
+    expose: ["8787"]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [channels]
+    environment:
+      CHANNEL_DOMAIN: ${CHANNEL_DOMAIN:-localhost}
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+  nginx:
+    image: nginx:1-alpine
+    profiles: ["nginx"]
+    restart: unless-stopped
+    depends_on: [channels]
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./deploy/certs:/etc/nginx/certs:ro
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    profiles: ["tunnel"]
+    restart: unless-stopped
+    depends_on: [channels]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+
+secrets:
+  channel_owners:
+    file: ./owners.json
+
+volumes:
+  channel-data:
+  caddy-data:
+  caddy-config:

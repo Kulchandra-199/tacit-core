@@ -1,0 +1,18 @@
+{
+  "title": "Group Discussion Simulator",
+  "category": "Careers",
+  "kind": "practice",
+  "access": "free",
+  "price": 0,
+  "tagline": "Four rival candidates with distinct styles. Practise getting in, adding value and summarising.",
+  "try": "Run a GD on a business topic",
+  "catches": "Waiting too long to enter, and summaries that only repeat your own points.",
+  "stops": "Never; it's practice.",
+  "try_in": "A topic type",
+  "try_out": "A simulated GD and a scorecard",
+  "owner": {
+    "role": "Tacit team",
+    "status": "verified",
+    "name": "Tacit Originals"
+  }
+}

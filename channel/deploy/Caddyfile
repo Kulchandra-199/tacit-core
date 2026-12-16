@@ -1,0 +1,8 @@
+# Caddy (default): automatic HTTPS for CHANNEL_DOMAIN, proxying to the channel server.
+# Caddy has no response timeout by default, so 25-second long-polls pass through; flush_interval -1 sends each
+# answer as soon as it is written.
+{$CHANNEL_DOMAIN} {
+	reverse_proxy channels:8787 {
+		flush_interval -1
+	}
+}

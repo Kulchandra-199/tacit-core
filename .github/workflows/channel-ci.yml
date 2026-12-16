@@ -1,0 +1,138 @@
+# Tests for channels (relay + tacit-channel libraries) across the supported Node and Python versions.
+# Runs on pull requests and pushes to main that touch channel code. Read-only: no secrets, no deploys, no publishing.
+#
+# Supported, and tested here:
+#   Node 22.20 (the oldest 22.x the suite passes on: earlier 22.x fail in node:sqlite), latest 22, 24 and 26.
+#   Python 3.9 to 3.14 (installed with uv: the runner image no longer ships 3.9).
+name: Channel CI
+
+on:
+  pull_request:
+    paths:
+      - "channel/**"
+      - ".github/workflows/channel-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "channel/**"
+      - ".github/workflows/channel-ci.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One group per event and PR (or ref): a pull_request run queued for a PR branch never shares a group
+# with the push run on main, and push runs on main are never cancelled (only superseded PR runs are).
+concurrency:
+  group: channel-ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  node:
+    name: Relay + JS library (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22.20.0", "22", "24", "26"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      # The JS suite includes JS<->Python interop, so it needs Python with PyNaCl.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          python -m pip install --quiet PyNaCl==1.6.2
+          (cd channel/client/js && npm ci)
+
+      - name: Relay tests
+        run: node --test --test-reporter=spec channel/test/*.test.js
+
+      - name: JS library tests (vectors, round trips, edge cases, interop, packaging)
+        working-directory: channel/client/js
+        run: node --test --test-reporter=spec test/*.test.js
+
+  python:
+    name: Python library (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+
+      # The Python tests start the real relay, which runs on Node.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      # uv installs standalone CPython builds, so 3.9 works although the runner image no longer ships it.
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python }}
+          activate-environment: true
+
+      - name: Install
+        run: |
+          uv pip install PyNaCl==1.6.2
+          python --version
+
+      - name: Python library tests
+        working-directory: channel/client/python
+        run: python -m unittest discover -s tests -v
+
+  package:
+    name: Package checks (build, metadata, types)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: npm pack (dry run)
+        working-directory: channel/client/js
+        run: npm pack --dry-run
+
+      - name: Python build and twine check
+        working-directory: channel/client/python
+        run: |
+          python -m pip install --quiet build twine
+          python -m build --outdir "$RUNNER_TEMP/dist" .
+          # --strict (warnings fail) once the package has its README (added with the packaging work).
+          if [ -f README.md ]; then strict=--strict; else strict=; fi
+          python -m twine check $strict "$RUNNER_TEMP"/dist/*
+
+      - name: Install the wheel in a clean venv and import it
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "$RUNNER_TEMP"/dist/*.whl
+          cd "$RUNNER_TEMP" && "$RUNNER_TEMP/venv/bin/python" -I -c "import tacit_channel as t; print(t.__version__, sorted(t.__all__))"
+
+      # The steps below run once the typed API (index.d.ts, __init__.pyi) is on the branch.
+      - name: TypeScript declarations compile
+        if: hashFiles('channel/client/js/src/index.d.ts') != ''
+        working-directory: channel/client/js
+        run: npx --yes -p typescript@5 tsc --noEmit --strict --module nodenext --moduleResolution nodenext --target es2022 --lib es2022,dom src/index.d.ts
+
+      - name: Python stubs match the runtime (mypy stubtest)
+        if: hashFiles('channel/client/python/stubtest-allowlist.txt') != ''
+        run: |
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet mypy
+          cd "$RUNNER_TEMP" && "$RUNNER_TEMP/venv/bin/python" -m mypy.stubtest tacit_channel --allowlist "$GITHUB_WORKSPACE/channel/client/python/stubtest-allowlist.txt"

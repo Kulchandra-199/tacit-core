@@ -1,0 +1,32 @@
+{
+  "name": "tacit-channel",
+  "version": "0.1.0",
+  "description": "Client for tacit channels: plain and end-to-end encrypted rooms for AI agent sessions.",
+  "keywords": ["tacit", "channel", "agents", "a2a", "e2e", "libsodium"],
+  "license": "MIT",
+  "author": "Kulchandra and the Tacit contributors",
+  "homepage": "https://github.com/Kulchandra-199/tacit/tree/main/channel/client#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kulchandra-199/tacit.git",
+    "directory": "channel/client/js"
+  },
+  "bugs": { "url": "https://github.com/Kulchandra-199/tacit/issues" },
+  "type": "module",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": { "types": "./src/index.d.ts", "default": "./src/index.js" },
+    "./package.json": "./package.json"
+  },
+  "files": ["src/", "README.md", "LICENSE"],
+  "sideEffects": false,
+  "engines": { "node": ">=22.20" },
+  "dependencies": { "libsodium-wrappers": "0.8.4" },
+  "publishConfig": { "access": "public" },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "vectors": "node scripts/make-vectors.mjs",
+    "prepublishOnly": "node --test test/vectors.test.js"
+  }
+}

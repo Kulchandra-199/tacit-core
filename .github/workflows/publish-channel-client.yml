@@ -1,0 +1,125 @@
+# Publishes the tacit-channel libraries (channel/client/js to npm, channel/client/python to PyPI).
+#
+# DISABLED until the owner sets up registry accounts. It never runs on push, tag or schedule: only by hand
+# (workflow_dispatch), and even then the publish jobs are skipped unless ALL of these hold:
+#   1. the repository variable PUBLISH_CHANNEL_CLIENT is set to "true" (Settings > Secrets and variables > Actions >
+#      Variables). It is not set today, so every run stops after the dry run.
+#   2. the run was started with dry_run unchecked and confirm_version equal to the version in both manifests.
+#   3. the job's GitHub environment ("npm" or "pypi") allows it (add required reviewers there).
+# No tokens live in this repository. npm uses the NPM_TOKEN secret on the "npm" environment; PyPI uses trusted
+# publishing (OIDC), so it needs no secret at all once the project is registered on pypi.org.
+# Step-by-step: channel/client/PUBLISHING.md.
+name: Publish tacit-channel (disabled)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and check only; publish nothing"
+        type: boolean
+        default: true
+      confirm_version:
+        description: "To publish: the exact version being released (must match package.json and pyproject.toml)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-channel-client
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Test, build and check (dry run)
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Read and compare versions
+        id: version
+        run: |
+          js=$(node -p "require('./channel/client/js/package.json').version")
+          py=$(python3 -c "import tomllib; print(tomllib.load(open('channel/client/python/pyproject.toml','rb'))['project']['version'])")
+          echo "npm: $js, PyPI: $py"
+          test "$js" = "$py"
+          echo "version=$js" >> "$GITHUB_OUTPUT"
+
+      - name: Library tests (JS, Python, interop)
+        run: |
+          python3 -m pip install --quiet PyNaCl==1.6.2 build twine
+          (cd channel/client/js && npm ci && node --test test/*.test.js)
+          (cd channel/client/python && python3 -m unittest discover -s tests)
+
+      - name: npm pack
+        working-directory: channel/client/js
+        run: |
+          mkdir -p ../../../dist/npm
+          npm pack --pack-destination ../../../dist/npm
+
+      - name: Python build and twine check
+        working-directory: channel/client/python
+        run: |
+          python3 -m build --outdir ../../../dist/pypi .
+          python3 -m twine check --strict ../../../dist/pypi/*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tacit-channel-dist
+          path: dist/
+          if-no-files-found: error
+
+  publish-npm:
+    name: Publish to npm
+    needs: build
+    if: >-
+      vars.PUBLISH_CHANNEL_CLIENT == 'true' && inputs.dry_run == false &&
+      inputs.confirm_version == needs.build.outputs.version
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # npm provenance
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tacit-channel-dist
+          path: dist/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: npm publish
+        run: npm publish dist/npm/tacit-channel-${{ needs.build.outputs.version }}.tgz --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: build
+    if: >-
+      vars.PUBLISH_CHANNEL_CLIENT == 'true' && inputs.dry_run == false &&
+      inputs.confirm_version == needs.build.outputs.version
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write # PyPI trusted publishing
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tacit-channel-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/pypi/
