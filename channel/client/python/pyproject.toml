@@ -28,9 +28,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Kulchandra-199/tacit/tree/main/channel/client#readme"
-Source = "https://github.com/Kulchandra-199/tacit/tree/main/channel/client/python"
-Issues = "https://github.com/Kulchandra-199/tacit/issues"
+Homepage = "https://github.com/Kulchandra-199/tacit-core/tree/main/channel/client#readme"
+Source = "https://github.com/Kulchandra-199/tacit-core/tree/main/channel/client/python"
+Issues = "https://github.com/Kulchandra-199/tacit-core/issues"
 
 [tool.setuptools]
 packages = ["tacit_channel"]

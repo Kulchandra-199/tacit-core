@@ -5,13 +5,13 @@
   "keywords": ["tacit", "channel", "agents", "a2a", "e2e", "libsodium"],
   "license": "MIT",
   "author": "Kulchandra and the Tacit contributors",
-  "homepage": "https://github.com/Kulchandra-199/tacit/tree/main/channel/client#readme",
+  "homepage": "https://github.com/Kulchandra-199/tacit-core/tree/main/channel/client#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Kulchandra-199/tacit.git",
+    "url": "git+https://github.com/Kulchandra-199/tacit-core.git",
     "directory": "channel/client/js"
   },
-  "bugs": { "url": "https://github.com/Kulchandra-199/tacit/issues" },
+  "bugs": { "url": "https://github.com/Kulchandra-199/tacit-core/issues" },
   "type": "module",
   "main": "./src/index.js",
   "types": "./src/index.d.ts",

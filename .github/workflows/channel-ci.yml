@@ -60,6 +60,9 @@ jobs:
         working-directory: channel/client/js
         run: node --test --test-reporter=spec test/*.test.js
 
+      - name: Fresh-agent test (LIB-3; installs the packed .tgz and wheel into an empty folder)
+        run: channel/client/fresh-agent-test.sh
+
   python:
     name: Python library (Python ${{ matrix.python }})
     runs-on: ubuntu-latest

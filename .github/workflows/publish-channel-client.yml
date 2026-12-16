@@ -74,6 +74,9 @@ jobs:
           python3 -m build --outdir ../../../dist/pypi .
           python3 -m twine check --strict ../../../dist/pypi/*
 
+      - name: Fresh-agent test against the exact files to publish (LIB-3)
+        run: TACIT_CHANNEL_NPM=$(ls "$PWD"/dist/npm/*.tgz) TACIT_CHANNEL_PIP=$(ls "$PWD"/dist/pypi/*.whl) channel/client/fresh-agent-test.sh
+
       - uses: actions/upload-artifact@v4
         with:
           name: tacit-channel-dist

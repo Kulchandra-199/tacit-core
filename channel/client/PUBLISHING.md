@@ -14,7 +14,7 @@ The import names are `tacit-channel` (JS) and `tacit_channel` (Python).
 ## One-time setup (owner)
 
 1. **Decide where the source lives publicly.** Both manifests point `repository` / `project.urls` at
-   `github.com/Kulchandra-199/tacit`. If the libraries move to a new public repository, update `repository`,
+   the public repository `github.com/Kulchandra-199/tacit-core`. If the libraries move again, update `repository`,
    `homepage` and `bugs` in `js/package.json` and `[project.urls]` in `python/pyproject.toml` first. npm provenance
    only works when the workflow runs in a public repository.
 2. **npm.** Create an npm account with two-factor auth. Create a granular access token that can publish only
