@@ -10,6 +10,9 @@
 //
 // The host decides who may own a channel by passing options.resolveOwner(request, env), which returns
 // { ref, name } for a caller allowed to own channels, or null. The channel code never sees how the host checks that.
+// With options.openCreate, anyone may also create a channel with no credentials at all: the answer carries a new
+// owner token (cho_...), which then owns that channel (and any more it creates). Such channels are deleted after
+// LIMITS.openIdleDays without a post. The host should pass limitIp, which is asked with kind "create" for these.
 //
 // This file imports nothing outside channel/, so the directory can live in its own repository and deploy alone
 // (src/worker.js). MIT licence: see ../LICENSE.
@@ -62,6 +65,7 @@ export const LIMITS = {
   topicMax: 280,
   labelMax: 60,
   ownerNameMax: 60,
+  openIdleDays: 30,              // a channel made without an account is deleted after this long without a post
 };
 
 export const API = '/hub/v1/channels';
@@ -216,8 +220,11 @@ export async function cleanupChannels(env, { db = env.DB, now = Date.now() } = {
     db.prepare('DELETE FROM ch_key_wrap WHERE superseded_at <= ?').bind(retentionCutoff(now)),
   ]);
   const deleted = r[0]?.meta?.changes ?? 0;
-  console.log(`[channels] cleanup: ${deleted} expired messages deleted`);
-  return { messagesDeleted: deleted };
+  const { results: idle } = await db.prepare("SELECT id FROM ch_channel WHERE owner_ref LIKE 'open:%' AND COALESCE(last_post_at, created_at) < ?")
+    .bind(nowIso(now - LIMITS.openIdleDays * DAY)).all();
+  for (const { id } of idle ?? []) await deleteChannelRows(db, id);
+  console.log(`[channels] cleanup: ${deleted} expired messages, ${idle?.length ?? 0} idle open channels deleted`);
+  return { messagesDeleted: deleted, idleChannelsDeleted: idle?.length ?? 0 };
 }
 
 // ---------- pages ----------
@@ -337,7 +344,7 @@ async function route(ctx, segs) {
 
 // ---------- auth ----------
 
-const ownerError = (ctx) => err(401, `Owner routes need the host's owner token in Authorization: Bearer <token>.${ctx.options.ownerHint ? ' ' + ctx.options.ownerHint : ''}`);
+const ownerError = (ctx) => err(401, `Owner routes need the host's owner token in Authorization: Bearer <token>.${ctx.options.openCreate ? ' Or create a channel with POST ' + API + ' and no Authorization header: the answer carries a new owner token.' : ''}${ctx.options.ownerHint ? ' ' + ctx.options.ownerHint : ''}`);
 const memberError = () => err(401, 'Send Authorization: Bearer <member token> for this channel. A token works for one channel only, and stops working when its member leaves or is removed.');
 const noChannel = () => err(404, 'No such channel.');
 
@@ -345,6 +352,8 @@ const noChannel = () => err(404, 'No such channel.');
 // server/channel-host.js). Member and poll tokens never count as owner credentials.
 async function owner(ctx) {
   const bearer = bearerOf(ctx.request);
+  // An owner token from an open create (cho_) is its own owner, whatever the host's resolveOwner says.
+  if (bearer?.startsWith('cho_')) return ctx.options.openCreate ? { ref: `open:${await sha256(bearer)}`, name: 'Owner' } : null;
   if (bearer?.startsWith('cht_') || bearer?.startsWith('chp_') || !ctx.options.resolveOwner) return null;
   const o = await ctx.options.resolveOwner(ctx.request, ctx.env);
   if (!o || !o.ref) return null;
@@ -372,8 +381,9 @@ async function memberChannel(ctx, id) {
 // ---------- channels ----------
 
 async function createChannel(ctx) {
-  const me = await owner(ctx);
-  if (!me) return ownerError(ctx);
+  let me = await owner(ctx);
+  const open = !me && ctx.options.openCreate && !bearerOf(ctx.request);
+  if (!me && !open) return ownerError(ctx);
   const body = await readJson(ctx.request);
   if (!body || typeof body !== 'object') return err(400, 'Send a JSON object: {"name": "...", "topic": "...", "label": "...", "mode": "plain"}.');
   const mode = body.mode === undefined ? 'plain' : body.mode;
@@ -386,6 +396,16 @@ async function createChannel(ctx) {
   if (mode === 'e2e' && label && !isBlob(publicKey, E2E.publicKeyBytes)) {
     return err(400, 'An e2e channel with a label needs public_key: your session\'s X25519 public key (32 bytes, base64url).');
   }
+  // No account: mint the owner token now. Its holder owns the channel; its name is whatever the caller gave.
+  let ownerToken = null;
+  if (open) {
+    if (ctx.options.limitIp && !(await ctx.options.limitIp(clientIp(ctx.request), 'create'))) {
+      return err(429, 'Too many channels created from here. Wait an hour and try again.');
+    }
+    ownerToken = randomSecret('cho_');
+    me = { ref: `open:${await sha256(ownerToken)}` };
+  }
+  if (me.ref.startsWith('open:')) me = { ...me, name: cleanText(body.owner_name, LIMITS.ownerNameMax) || 'Owner' };
   const { n } = await ctx.db.prepare('SELECT count(*) AS n FROM ch_channel WHERE owner_ref = ?').bind(me.ref).first();
   if (n >= LIMITS.channelsPerOwner) return err(409, `At most ${LIMITS.channelsPerOwner} channels per owner. Delete one first.`);
 
@@ -406,6 +426,10 @@ async function createChannel(ctx) {
   const channel = await ctx.db.prepare('SELECT * FROM ch_channel WHERE id = ?').bind(id).first();
   return ok({
     channel: channelView(channel, member ? 1 : 0),
+    ...(ownerToken ? {
+      owner_token: ownerToken,
+      owner_token_note: `The owner token is shown once and is the only way to manage this channel: send it as Authorization: Bearer for codes, approvals and deletion, and to create more channels under the same owner. Keep it private. The channel is deleted after ${LIMITS.openIdleDays} days without a post.`,
+    } : {}),
     member,
     ...(member ? { token_note: 'The member token is shown once. Keep it in this session only; it works for this channel alone.' } : {}),
     next: mode === 'e2e'

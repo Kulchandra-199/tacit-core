@@ -9,6 +9,8 @@
 //   CHANNEL_OWNERS_FILE  or a path to a file holding that JSON (for Docker secrets)
 //   CHANNEL_PUBLIC_URL   the public https address, used in instructions (default: the request's own origin)
 //   CHANNEL_IP_API_PER_MINUTE / CHANNEL_IP_JOINS_PER_HOUR   per-IP limits (default 120 and 20)
+//   CHANNEL_OPEN_CREATE  "1" lets anyone create a channel with no owner token (the answer carries a new owner token)
+//   CHANNEL_IP_CREATES_PER_HOUR   per-IP limit on those no-account creates (default 10)
 //   TRUST_PROXY          "1" when a reverse proxy (Caddy, nginx, cloudflared) sits in front: client IPs are then read
 //                        from CF-Connecting-IP / X-Forwarded-For. Otherwise those headers are dropped.
 //
@@ -21,24 +23,11 @@ import { fileURLToPath } from 'node:url';
 import { handleChannels, cleanupChannels, LIMITS } from '../index.js';
 import { resolveOwnerFromEnv } from '../worker.js';
 import { SqliteD1 } from './d1.js';
+import { IP_LIMITS, ipLimiter } from '../util.js';
+
+export { IP_LIMITS, ipLimiter };
 
 const MAX_BODY = 64 * 1024;
-
-// In-memory fixed-window limiter per IP, the same budgets the tacitme host uses.
-export const IP_LIMITS = { api: { limit: 120, windowMs: 60_000 }, join: { limit: 20, windowMs: 3600_000 } };
-export function ipLimiter(limits = IP_LIMITS, clock = Date.now) {
-  const seen = new Map();
-  return (ip, kind) => {
-    const { limit, windowMs } = limits[kind] ?? limits.api;
-    const key = `${kind}:${ip}`;
-    const now = clock();
-    const e = seen.get(key);
-    if (!e || now - e.start >= windowMs) { seen.set(key, { start: now, n: 1 }); return true; }
-    if (seen.size > 50_000) seen.clear(); // bounded memory under abuse
-    e.n += 1;
-    return e.n <= limit;
-  };
-}
 
 function readOwners(env) {
   if (env.CHANNEL_OWNERS_FILE) return readFileSync(env.CHANNEL_OWNERS_FILE, 'utf8').trim();
@@ -68,7 +57,7 @@ export function makeHandler({ env, db, trustProxy, publicUrl, limitIp = ipLimite
       const request = new Request(url, { method: req.method, headers, body });
 
       let response = await handleChannels(request, { DB: db, ...ownersEnv }, {
-        db, resolveOwner: resolveOwnerFromEnv, limitIp, publicUrl,
+        db, resolveOwner: resolveOwnerFromEnv, limitIp, publicUrl, openCreate: env.CHANNEL_OPEN_CREATE === '1',
         ownerHint: 'On this host, owner tokens are set by the operator in CHANNEL_OWNERS.', ...extra,
       });
       if (!response) {
@@ -99,6 +88,7 @@ export async function startServer({ env = process.env, db, port, host, extra } =
   const limits = {
     api: { limit: Number(env.CHANNEL_IP_API_PER_MINUTE) || IP_LIMITS.api.limit, windowMs: IP_LIMITS.api.windowMs },
     join: { limit: Number(env.CHANNEL_IP_JOINS_PER_HOUR) || IP_LIMITS.join.limit, windowMs: IP_LIMITS.join.windowMs },
+    create: { limit: Number(env.CHANNEL_IP_CREATES_PER_HOUR) || IP_LIMITS.create.limit, windowMs: IP_LIMITS.create.windowMs },
   };
   const handler = makeHandler({ env, db, trustProxy: env.TRUST_PROXY === '1', publicUrl: env.CHANNEL_PUBLIC_URL || undefined, limitIp: ipLimiter(limits), extra });
   const server = createServer(handler);

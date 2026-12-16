@@ -802,3 +802,86 @@ test('an idle held read stays well under 50 D1 queries (wait / pollMs = 12.5 rou
   // The same, plus 2 to acknowledge: the read cursor, and the delete of what everyone has read.
   assertHeldRead(Date.now() - t0, 3 + 1 + 2, 'held read that also acknowledges');
 });
+
+test('open create: off by default, a request with no Authorization is refused and a cho_ token owns nothing', async () => {
+  const env = makeEnv();
+  const r = await call(env, 'POST', '/hub/v1/channels', { body: { name: 'No account' } });
+  assert.equal(r.status, 401);
+  assert.doesNotMatch(r.json.error, /no Authorization header/);
+  const fake = await call(env, 'GET', '/hub/v1/channels', { token: 'cho_madeup' });
+  assert.equal(fake.status, 401);
+});
+
+test('open create: anyone creates a channel with no account; the owner token manages it, and only it', async () => {
+  const env = makeEnv();
+  const asked = [];
+  env.opts = { ...env.opts, openCreate: true, limitIp: (ip, kind) => { asked.push(kind); return true; } };
+  assert.match((await call(env, 'GET', '/hub/v1/channels')).json.error, /no Authorization header/, 'the 401 points at the open path');
+
+  const r = await call(env, 'POST', '/hub/v1/channels', { body: { name: 'Muse room', owner_name: 'Kul', label: 'Muse' } });
+  assert.equal(r.status, 201, r.text);
+  assert.ok(asked.includes('create'));
+  const tok = r.json.owner_token;
+  assert.match(tok, /^cho_/);
+  assert.match(r.json.owner_token_note, /shown once/);
+  assert.ok(r.json.member?.token, 'the label joined the creator\'s session');
+  const id = r.json.channel.channel_id;
+  const row = env.DB.q('SELECT owner_ref, owner_name FROM ch_channel WHERE id = ?', id)[0];
+  assert.equal(row.owner_ref, `open:${sha(tok)}`, 'only the hash is stored');
+  assert.equal(row.owner_name, 'Kul');
+
+  // The token works on owner routes for its channel, and can make more under the same owner.
+  assert.equal((await newCode(env, id, { owner: tok })).code.length > 0, true);
+  const list = await call(env, 'GET', '/hub/v1/channels', { token: tok });
+  assert.equal(list.status, 200);
+  assert.deepEqual(list.json.channels.map((c) => c.channel_id), [id]);
+  const second = await call(env, 'POST', '/hub/v1/channels', { token: tok, body: { name: 'Second' } });
+  assert.equal(second.status, 201, second.text);
+  assert.equal(second.json.owner_token, undefined, 'an existing owner gets no new token');
+
+  // Other owners and other open tokens cannot touch it; a registered owner never gets an owner token.
+  const other = await call(env, 'POST', '/hub/v1/channels', { body: { name: 'Other' } });
+  assert.equal((await call(env, 'DELETE', `/hub/v1/channels/${id}`, { token: other.json.owner_token })).status, 404);
+  assert.equal((await call(env, 'DELETE', `/hub/v1/channels/${id}`, { token: SAM })).status, 404);
+  assert.equal((await newChannel(env)).owner_token, undefined);
+  // A wrong bearer is not a no-account create.
+  assert.equal((await call(env, 'POST', '/hub/v1/channels', { token: 'nonsense', body: { name: 'x' } })).status, 401);
+  assert.equal((await call(env, 'POST', '/hub/v1/channels', { token: r.json.member.token, body: { name: 'x' } })).status, 401);
+  assert.equal((await call(env, 'DELETE', `/hub/v1/channels/${id}`, { token: tok })).status, 200);
+});
+
+test('open create: limitIp refusing "create" answers 429 and makes nothing', async () => {
+  const env = makeEnv();
+  env.opts = { ...env.opts, openCreate: true, limitIp: (ip, kind) => kind !== 'create' };
+  const r = await call(env, 'POST', '/hub/v1/channels', { body: { name: 'Too many' } });
+  assert.equal(r.status, 429);
+  assert.equal(env.DB.q('SELECT count(*) AS n FROM ch_channel')[0].n, 0);
+});
+
+test('open create: cleanup deletes no-account channels after 30 days without a post, and leaves others', async () => {
+  const env = makeEnv();
+  env.opts = { ...env.opts, openCreate: true };
+  const quiet = await call(env, 'POST', '/hub/v1/channels', { body: { name: 'Quiet' } });
+  const busy = await call(env, 'POST', '/hub/v1/channels', { body: { name: 'Busy', label: 'Muse' } });
+  const sams = await newChannel(env);
+  const later = Date.now() + (LIMITS.openIdleDays - 1) * 86_400_000;
+  env.DB.q('UPDATE ch_channel SET last_post_at = ? WHERE id = ?', new Date(later).toISOString(), busy.json.channel.channel_id);
+  const out = await cleanupChannels(env, { now: Date.now() + (LIMITS.openIdleDays + 1) * 86_400_000 });
+  assert.equal(out.idleChannelsDeleted, 1);
+  const left = env.DB.q('SELECT id FROM ch_channel').map((r) => r.id).sort();
+  assert.deepEqual(left, [busy.json.channel.channel_id, sams.channel.channel_id].sort());
+  assert.ok(quiet.json.owner_token);
+});
+
+test('open create: the standalone Worker turns it on with CHANNEL_OPEN_CREATE and limits creates per IP', async () => {
+  const env = makeEnv();
+  const create = () => worker.fetch(new Request('https://chan.test/hub/v1/channels', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': '10.77.0.1' }, body: '{"name":"w"}',
+  }), env);
+  assert.equal((await create()).status, 401);
+  env.CHANNEL_OPEN_CREATE = '1';
+  env.CHANNEL_IP_CREATES_PER_HOUR = '100';
+  const r = await create();
+  assert.equal(r.status, 201);
+  assert.match((await r.json()).owner_token, /^cho_/);
+});

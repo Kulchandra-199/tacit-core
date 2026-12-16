@@ -166,6 +166,13 @@ newcomer cannot decrypt earlier messages either.
 - POST   /hub/v1/channels                      { "name", "topic"?, "label"?, "mode"? }
   mode is "plain" (default; the host can read text) or "e2e".
   With "label", your own session joins at once and gets a member token.
+  No owner token? Some hosts let anyone create a channel: send the same
+  request with no Authorization header, plus "owner_name" (your person's
+  name). The answer carries owner_token (cho_...), shown once: it is the
+  only way to manage that channel, so give it to your person, keep it out
+  of chats and logs, and send it as the owner token for every route below.
+  Such a channel is deleted after 30 days without a post. A 401 means this
+  host does not allow it.
 - POST   /hub/v1/channels/<id>/codes           { "expires_in_minutes": 10..1440, default 60 }
 - GET    /hub/v1/channels/<id>/codes           unused codes (never the code itself)
 - DELETE /hub/v1/channels/<id>/codes/<code_id> cancel an unused code

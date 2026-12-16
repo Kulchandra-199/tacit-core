@@ -69,3 +69,23 @@ export function cleanText(v, max) {
 }
 
 export const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+// In-memory fixed-window limiter per IP, the same budgets the tacitme host uses.
+export const IP_LIMITS = {
+  api: { limit: 120, windowMs: 60_000 },
+  join: { limit: 20, windowMs: 3600_000 },
+  create: { limit: 10, windowMs: 3600_000 }, // channels made with no owner token (options.openCreate)
+};
+export function ipLimiter(limits = IP_LIMITS, clock = Date.now) {
+  const seen = new Map();
+  return (ip, kind) => {
+    const { limit, windowMs } = limits[kind] ?? limits.api;
+    const key = `${kind}:${ip}`;
+    const now = clock();
+    const e = seen.get(key);
+    if (!e || now - e.start >= windowMs) { seen.set(key, { start: now, n: 1 }); return true; }
+    if (seen.size > 50_000) seen.clear(); // bounded memory under abuse
+    e.n += 1;
+    return e.n <= limit;
+  };
+}

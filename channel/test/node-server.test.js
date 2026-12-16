@@ -137,3 +137,20 @@ test('sqlite adapter: batch is one transaction', async () => {
   ]));
   assert.equal((await db.prepare('SELECT count(*) AS n FROM ch_channel').first()).n, 0);
 });
+
+test('node server: CHANNEL_OPEN_CREATE=1 allows no-account creates, CHANNEL_IP_CREATES_PER_HOUR limits them', async () => {
+  const off = await boot();
+  try {
+    assert.equal((await off.call('POST', '/hub/v1/channels', { body: { name: 'x' } })).status, 401, 'off unless set');
+  } finally { await off.done(); }
+  const s = await boot({ CHANNEL_OPEN_CREATE: '1', CHANNEL_IP_CREATES_PER_HOUR: '2' });
+  try {
+    for (const name of ['a', 'b']) {
+      const r = await s.call('POST', '/hub/v1/channels', { body: { name } });
+      assert.equal(r.status, 201, r.text);
+      assert.match(r.json.owner_token, /^cho_/);
+    }
+    assert.equal((await s.call('POST', '/hub/v1/channels', { body: { name: 'c' } })).status, 429);
+    assert.equal((await s.call('POST', '/hub/v1/channels', { token: OWNER, body: { name: 'd' } })).status, 201, 'owners are not limited');
+  } finally { await s.done(); }
+});
