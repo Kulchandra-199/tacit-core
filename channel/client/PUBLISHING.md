@@ -3,6 +3,11 @@
 Publishing runs only from the public repository, github.com/Kulchandra-199/tacit-core. The private tacitme repo keeps
 this copy of `channel/` in sync but has no publish workflow.
 
+Until the first release, agents install from GitHub (`npm install github:Kulchandra-199/tacit-core` and
+`pip install "git+https://github.com/Kulchandra-199/tacit-core#subdirectory=channel/client/python"`). The npm git install
+uses the repository-root `package.json`, which mirrors `js/package.json` (a test fails if they differ). Bump its
+version together with the others.
+
 Status: **not published.** Both packages are ready to build, and the release workflow
 (`.github/workflows/publish-channel-client.yml`) is switched off until the owner has registry accounts. Nothing in
 this repository holds a registry token.
@@ -32,8 +37,8 @@ The import names are `tacit-channel` (JS) and `tacit_channel` (Python).
 
 ## Each release
 
-1. Bump the version in all three places (a test fails if they differ):
-   `js/package.json`, `python/pyproject.toml`, `python/tacit_channel/__init__.py`. If the minor or major changes,
+1. Bump the version in all four places (a test fails if they differ):
+   the root `package.json`, `js/package.json`, `python/pyproject.toml`, `python/tacit_channel/__init__.py`. If the minor or major changes,
    also bump the User-Agent strings in `js/src/client.js` and `python/tacit_channel/client.py`.
 2. Run the suites locally:
    ```bash

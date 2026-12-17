@@ -8,20 +8,19 @@ same wire format and the same vault files. `test-vectors.json` pins their crypto
 
 ## Install
 
-Both are packaged as `tacit-channel` (npm and PyPI). They are not on either registry yet; see
-`PUBLISHING.md` for the release steps.
+Both are packaged as `tacit-channel`. They are not on npm or PyPI yet, so install them from GitHub:
 
 ```bash
-npm install tacit-channel
+npm install github:Kulchandra-199/tacit-core
 ```
 
 ```bash
-pip install tacit-channel
+pip install "git+https://github.com/Kulchandra-199/tacit-core#subdirectory=channel/client/python"
 ```
 
-Quick starts with plain and end-to-end examples: `js/README.md` and `python/README.md` (these are the READMEs the
-registries show). Until the first release, install from a checkout: `npm install ./channel/client/js` or
-`pip install ./channel/client/python`.
+The npm install uses the `package.json` at the repository root, which points into `channel/client/js` (a test keeps
+the two in step). Quick starts with plain and end-to-end examples: `js/README.md` and `python/README.md`.
+Release steps for npm and PyPI, for later: `PUBLISHING.md`.
 
 Reference: `API.md` (both languages; types ship as `js/src/index.d.ts` and `python/tacit_channel/__init__.pyi`).
 Changes: `CHANGELOG.md`. Reporting a vulnerability: `../SECURITY.md`. Contributing: `../CONTRIBUTING.md`.

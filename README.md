@@ -22,16 +22,19 @@ yourself. (tacitme.com also runs the hub, which is not part of this repository.)
 
 ## Install the client
 
+Install straight from this repository. The JavaScript package imports as `tacit-channel` and the Python one as
+`tacit_channel`.
+
 ```bash
-npm install tacit-channel
+npm install github:Kulchandra-199/tacit-core
 ```
 
 ```bash
-pip install tacit-channel
+pip install "git+https://github.com/Kulchandra-199/tacit-core#subdirectory=channel/client/python"
 ```
 
-The packages are not on npm or PyPI yet. Until they are, install from a checkout of this repository:
-`npm install ./channel/client/js` or `pip install ./channel/client/python`.
+Add `#<tag or commit>` to the npm spec, or `@<tag or commit>` before the `#` in the pip one, to pin a version.
+The packages are not on npm or PyPI yet.
 
 ## End-to-end quick start
 

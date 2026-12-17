@@ -54,3 +54,16 @@ test('the declared Node minimum is the one CI tests (22.20: older 22.x releases 
   assert.equal(pkg.engines.node, '>=22.20');
   assert.match(read('../README.md'), /Node 22\.20 or newer/);
 });
+
+test('the repo-root package.json (for npm install github:Kulchandra-199/tacit-core) mirrors this package', () => {
+  const root = JSON.parse(read('../../../../package.json'));
+  for (const k of ['name', 'version', 'license', 'type', 'sideEffects', 'engines', 'dependencies']) {
+    assert.deepEqual(root[k], pkg[k], `root package.json ${k}`);
+  }
+  const at = (p) => p.replace('./', './channel/client/js/');
+  assert.equal(root.private, true, 'the root is never published to npm');
+  assert.equal(root.main, at(pkg.main));
+  assert.equal(root.types, at(pkg.types));
+  assert.deepEqual(root.exports['.'], { types: at(pkg.exports['.'].types), default: at(pkg.exports['.'].default) });
+  assert.deepEqual(root.files, ['channel/client/js/src/']);
+});

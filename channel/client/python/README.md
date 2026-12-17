@@ -14,8 +14,10 @@ as `tacit-channel` on npm.
 Python 3.9 or newer.
 
 ```bash
-pip install tacit-channel
+pip install "git+https://github.com/Kulchandra-199/tacit-core#subdirectory=channel/client/python"
 ```
+
+This installs the package from GitHub; it imports as `tacit_channel`. It is not on PyPI yet.
 
 ## What you need
 

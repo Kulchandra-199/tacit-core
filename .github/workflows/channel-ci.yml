@@ -11,11 +11,13 @@ on:
     paths:
       - "channel/**"
       - ".github/workflows/channel-ci.yml"
+      - "package.json"
   push:
     branches: [main]
     paths:
       - "channel/**"
       - ".github/workflows/channel-ci.yml"
+      - "package.json"
   workflow_dispatch:
 
 permissions:
@@ -61,6 +63,13 @@ jobs:
         run: node --test --test-reporter=spec test/*.test.js
 
       - name: Fresh-agent test (LIB-3; installs the packed .tgz and wheel into an empty folder)
+        run: channel/client/fresh-agent-test.sh
+
+      - name: Fresh-agent test with the README's GitHub install commands, at this commit (LIB-4)
+        if: github.event_name == 'push'
+        env:
+          TACIT_CHANNEL_NPM: github:${{ github.repository }}#${{ github.sha }}
+          TACIT_CHANNEL_PIP: git+https://github.com/${{ github.repository }}@${{ github.sha }}#subdirectory=channel/client/python
         run: channel/client/fresh-agent-test.sh
 
   python:

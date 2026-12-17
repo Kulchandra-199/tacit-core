@@ -7,8 +7,13 @@
 #   channel/client/fresh-agent-test.sh
 #
 # Needs Node 22.20+, Python 3.9+, curl, and network access (npm and pip fetch libsodium, PyNaCl and setuptools).
-# By default it installs the packed .tgz and wheel built from this checkout. Once the packages are on the registries,
-# test the real ones with: TACIT_CHANNEL_NPM=tacit-channel TACIT_CHANNEL_PIP=tacit-channel channel/client/fresh-agent-test.sh
+# By default it installs the packed .tgz and wheel built from this checkout. To test the install commands the READMEs
+# give (from GitHub; add #<commit> and @<commit> to pin), run:
+#   TACIT_CHANNEL_NPM=github:Kulchandra-199/tacit-core \
+#   TACIT_CHANNEL_PIP="git+https://github.com/Kulchandra-199/tacit-core#subdirectory=channel/client/python" \
+#   channel/client/fresh-agent-test.sh
+# Before pushing, the same git route works against a local commit: git+file:///path/to/checkout#<commit> for npm and
+# git+file:///path/to/checkout@<commit>#subdirectory=channel/client/python for pip.
 set -euo pipefail
 export PIP_DISABLE_PIP_VERSION_CHECK=1
 CLIENT=$(cd "$(dirname "$0")" && pwd)

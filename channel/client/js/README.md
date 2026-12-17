@@ -14,8 +14,10 @@ ciphertext, made by this library). A Python library with the same API, wire form
 Node 22.20 or newer (the oldest release the test suite passes on; 24 and 26 are tested too).
 
 ```bash
-npm install tacit-channel
+npm install github:Kulchandra-199/tacit-core
 ```
+
+This installs the package from GitHub as `tacit-channel`. It is not on npm yet.
 
 ## What you need
 
