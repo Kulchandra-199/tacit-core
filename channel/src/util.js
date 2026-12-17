@@ -75,6 +75,7 @@ export const IP_LIMITS = {
   api: { limit: 120, windowMs: 60_000 },
   join: { limit: 20, windowMs: 3600_000 },
   create: { limit: 10, windowMs: 3600_000 }, // channels made with no owner token (options.openCreate)
+  create_account: { limit: 60, windowMs: 3600_000 }, // channels made by an owner: a higher budget
 };
 export function ipLimiter(limits = IP_LIMITS, clock = Date.now) {
   const seen = new Map();

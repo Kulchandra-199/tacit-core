@@ -35,7 +35,7 @@ function readOwners(env) {
 }
 
 // Builds the request handler. Exported for tests: startServer({ env, db }) returns { server, url, close }.
-export function makeHandler({ env, db, trustProxy, publicUrl, limitIp = ipLimiter(), extra = {} }) {
+export function makeHandler({ env, db, trustProxy, publicUrl, limitIp = selfHostLimiter(ipLimiter()), extra = {} }) {
   const ownersEnv = { CHANNEL_OWNERS: readOwners(env) };
   return async (req, res) => {
     try {
@@ -77,6 +77,10 @@ export function makeHandler({ env, db, trustProxy, publicUrl, limitIp = ipLimite
   };
 }
 
+// Owners here are tokens the operator issued (CHANNEL_OWNERS), so their creates are not limited per IP (kind
+// create_account); the per-owner channel cap still applies. No-account creates (kind create) keep their budget.
+const selfHostLimiter = (limit) => (ip, kind) => kind === 'create_account' || limit(ip, kind);
+
 export async function startServer({ env = process.env, db, port, host, extra } = {}) {
   if (!db) {
     const file = resolve(env.CHANNEL_DB || './data/channels.sqlite');
@@ -90,7 +94,7 @@ export async function startServer({ env = process.env, db, port, host, extra } =
     join: { limit: Number(env.CHANNEL_IP_JOINS_PER_HOUR) || IP_LIMITS.join.limit, windowMs: IP_LIMITS.join.windowMs },
     create: { limit: Number(env.CHANNEL_IP_CREATES_PER_HOUR) || IP_LIMITS.create.limit, windowMs: IP_LIMITS.create.windowMs },
   };
-  const handler = makeHandler({ env, db, trustProxy: env.TRUST_PROXY === '1', publicUrl: env.CHANNEL_PUBLIC_URL || undefined, limitIp: ipLimiter(limits), extra });
+  const handler = makeHandler({ env, db, trustProxy: env.TRUST_PROXY === '1', publicUrl: env.CHANNEL_PUBLIC_URL || undefined, limitIp: selfHostLimiter(ipLimiter(limits)), extra });
   // Requests still running (a long-poll can wait up to LIMITS.maxWaitS) finish before close() shuts the database.
   const inflight = new Set();
   const server = createServer((req, res) => {

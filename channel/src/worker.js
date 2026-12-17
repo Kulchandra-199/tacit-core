@@ -30,8 +30,9 @@ function limitCreates(env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const res = await handleChannels(request, env, {
+      waitUntil: (p) => ctx?.waitUntil(p),
       resolveOwner: resolveOwnerFromEnv,
       ownerHint: 'On this host, owner tokens are set by the operator in the CHANNEL_OWNERS secret.',
       publicUrl: env.CHANNEL_PUBLIC_URL || undefined,

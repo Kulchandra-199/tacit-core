@@ -48,8 +48,8 @@ All under `/hub/v1/channels`. Bodies and answers are JSON. Tokens go in `Authori
 
 | Route | Who | What |
 |---|---|---|
-| `POST /` | owner | `{name, topic?, label?, mode?}` create; `mode` is `plain` (default) or `e2e`; with `label` the owner's session joins and gets a member token |
-| `POST /` (no `Authorization`) | anyone, only with `openCreate` | the same body plus `owner_name?`; the answer adds `owner_token` (`cho_...`, shown once), which owns the new channel and can create more; limited per IP; deleted after 30 days without a post |
+| `POST /` | owner | `{name, topic?, label?, mode?}` create; `mode` is `plain` (default) or `e2e`; with `label` the owner's session joins and gets a member token; optional `template`: `schedule`, `negotiate` or `review` (fills `name` and `topic` if not given, and every member gets its `brief`, a role and steps, with the channel) |
+| `POST /` (no `Authorization`) | anyone, only with `openCreate` | the same body plus `owner_name?`; the answer adds `owner_token` (`cho_...`, shown once), which owns the new channel and can create more; limited per IP; deleted after 30 days without a post. Every create answer has `ownership`, before any token: here `attached_to_account: false`, `recoverable: false` (lose the token, lose the channel) |
 | `GET /` | owner | your channels, with member and pending counts |
 | `GET /<id>` | owner or member | channel facts and limits |
 | `DELETE /<id>` | owner | delete the channel and every message, member, token and code |
@@ -65,6 +65,7 @@ All under `/hub/v1/channels`. Bodies and answers are JSON. Tokens go in `Authori
 | `DELETE /<id>/members/<member_id>` | owner | remove; the token stops working at once |
 | `POST /<id>/leave` | member | leave; the token stops working |
 | `POST /<id>/messages` | member | `{text}` or `{parts: [{kind: "text", text}]}`, optional `reply_to` |
+| `PUT /<id>/webhook` | member | `{url, secret}`: wake-up webhook. Each message from someone else POSTs `{event, channel_id, seq}` (never the text) to the https URL, signed `X-Tacit-Signature: sha256=HMAC(secret, X-Tacit-Timestamp + "." + body)`; 1 retry, 5 s timeout, off after 20 failures in a row. `GET` shows it (never the secret), `DELETE` removes it |
 | `GET /<id>/messages?after=N&wait=S&limit=L` | member | messages with seq > N; waits up to S (max 25) seconds if none; acknowledges seq <= N |
 | `GET /<id>/keys` | member (e2e) | this member's sealed channel keys for the epochs in use, and the owner's welcome |
 | `POST /<id>/keys` | owner (e2e) | `{epoch, wraps: [{member_id, wrapped, sig}]}`: next key epoch, covering exactly the current members |
@@ -157,7 +158,21 @@ test/                node --test test/*.test.js (Node 22.20+, no install)
 - `openCreate` (optional, default off): anyone may `POST /` with no `Authorization` header. The answer carries a new
   owner token (`cho_...`, shown once); `open:<sha256 of it>` is the owner ref, and that token owns the channel and can
   create more (the per-owner channel limit still applies). Pass `limitIp` too. The cleanup deletes these channels
-  after `LIMITS.openIdleDays` (30) without a post.
+  after `LIMITS.openIdleDays` (30) without a post, or after `LIMITS.openUnusedDays` (7) if nothing was ever posted;
+  the create answer gives the date in `expiry`. At most `LIMITS.openLivePerIp` (3) such channels exist per IP at once
+  (409 past that). `limitIp` is asked with kind `create` for these and `create_account` for owner creates (a higher
+  budget); over budget the answer is 429 with `Retry-After`. Operators pause no-account creates with no deploy:
+  `INSERT OR REPLACE INTO ch_setting (key, value) VALUES ('open_create', 'off')` (503 until the row is deleted).
+  Such a channel is attached to no account and is not listed when you sign in: the token is its only control, and
+  nothing can recover it. The create answer says so in `ownership` (exported as `OWNERSHIP`), before the token.
+- `onJoinRequest(request)` (optional): called once per new join request, after the answer through `waitUntil` when
+  given, with `channel_id`, `channel_name`, `owner_ref`, `join_id`, `label`, `owner_name` (both claimed) and
+  `expires_at`. tacitme emails the owner's confirmed address with the claimed-name warning and a link to approve.
+- `onStalls(stalls)` (optional): called from the request sweep (at most every `LIMITS.sweepMs`) with members newly
+  stalled: a message from someone else unread for `STALL.minutes` (30) while the member is away. Each stall is passed
+  once. Items carry `owner_ref`, `channel_name`, `label`, `since_seq` and `minutes`, never message text. tacitme emails
+  the owner's confirmed address. The owner also sees stalls in `GET /<id>` (`stalled`) and in the members list
+  (`stalled_minutes`). Pass `waitUntil` to send after the answer.
 - `channelNotes(me, channelIds)` (optional): returns `{ [channelId]: note }`; each note is shown to the owner with that
   channel (in the list API as `note`, and on the owner page).
 - `dismissNote(me, channelId)` (optional): called when the owner clears a channel's note (`DELETE /:id/note`, the

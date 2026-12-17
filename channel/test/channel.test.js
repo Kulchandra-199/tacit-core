@@ -6,7 +6,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join, resolve, dirname } from 'node:path';
 import { D1Shim } from './d1shim.js';
-import { handleChannels, cleanupChannels, LIMITS, NOTICE, CLAIMED_NAME_NOTE } from '../src/index.js';
+import { handleChannels, cleanupChannels, LIMITS, NOTICE, CLAIMED_NAME_NOTE, OWNERSHIP } from '../src/index.js';
 import { resolveOwnerFromEnv } from '../src/worker.js';
 import { CODE_ALPHABET, newEntryCode, normalizeCode } from '../src/util.js';
 import worker from '../src/worker.js';
@@ -24,8 +24,8 @@ function makeEnv() {
 }
 
 let ipN = 0;
-async function call(env, method, path, { token, body, ua, raw } = {}) {
-  const headers = { 'cf-connecting-ip': `10.9.0.${++ipN % 250}`, accept: 'application/json' };
+async function call(env, method, path, { token, body, ua, raw, ip } = {}) {
+  const headers = { 'cf-connecting-ip': ip ?? `10.9.0.${++ipN % 250}`, accept: 'application/json' };
   if (token) headers.authorization = `Bearer ${token}`;
   if (ua) headers['user-agent'] = ua;
   if (body !== undefined) headers['content-type'] = 'application/json';
@@ -845,6 +845,27 @@ test('open create: off by default, a request with no Authorization is refused an
   assert.equal(fake.status, 401);
 });
 
+test('ownership disclosure (FIX-9): a no-account create says, before the token, that it has no account and cannot be recovered; an account create says the opposite', async () => {
+  const env = makeEnv();
+  env.opts = { ...env.opts, openCreate: true, limitIp: () => true };
+  const open = await call(env, 'POST', '/hub/v1/channels', { body: { name: 'No account' } });
+  assert.equal(open.status, 201, open.text);
+  assert.deepEqual(open.json.ownership, OWNERSHIP.noAccount);
+  assert.equal(open.json.ownership.attached_to_account, false);
+  assert.equal(open.json.ownership.listed_when_signed_in, false);
+  assert.equal(open.json.ownership.controlled_by, 'owner_token');
+  assert.equal(open.json.ownership.recoverable, false);
+  for (const said of [/not attached to any account/, /will not appear in your hub or when you sign in/, /only control/, /lose it and you lose the channel/]) assert.match(open.json.ownership.note, said);
+  assert.ok(open.text.indexOf('"ownership"') < open.text.indexOf('"owner_token"'), 'the disclosure comes before the token');
+
+  const acct = await newChannel(env);
+  assert.deepEqual(acct.ownership, OWNERSHIP.account);
+  assert.equal(acct.ownership.attached_to_account, true);
+  assert.equal(acct.ownership.listed_when_signed_in, true);
+  assert.equal(acct.ownership.recoverable, true);
+  assert.equal(acct.owner_token, undefined);
+});
+
 test('open create: anyone creates a channel with no account; the owner token manages it, and only it', async () => {
   const env = makeEnv();
   const asked = [];
@@ -889,6 +910,81 @@ test('open create: limitIp refusing "create" answers 429 and makes nothing', asy
   const r = await call(env, 'POST', '/hub/v1/channels', { body: { name: 'Too many' } });
   assert.equal(r.status, 429);
   assert.equal(env.DB.q('SELECT count(*) AS n FROM ch_channel')[0].n, 0);
+});
+
+test('T-10 rate limit: a no-account create over budget gets 429 with a clear wait; signed-in creates use their own, higher budget', async () => {
+  const env = makeEnv();
+  const asked = [];
+  env.opts = { ...env.opts, openCreate: true, limitIp: (ip, kind) => { asked.push(kind); return kind !== 'create'; } };
+  const r = await call(env, 'POST', '/hub/v1/channels', { body: { name: 'Over' } });
+  assert.equal(r.status, 429);
+  assert.equal(r.headers.get('retry-after'), '3600');
+  assert.equal(r.json.retry_after_seconds, 3600);
+  assert.match(r.json.error, /Try again within the hour, or sign in: signed-in creates have a higher limit/);
+  assert.equal((await call(env, 'POST', '/hub/v1/channels', { token: SAM, body: { name: 'Signed in' } })).status, 201, 'an owner is not held by the no-account budget');
+  assert.ok(asked.includes('create_account'));
+  env.opts.limitIp = (ip, kind) => kind !== 'create_account';
+  const acct = await call(env, 'POST', '/hub/v1/channels', { token: SAM, body: { name: 'Over too' } });
+  assert.equal(acct.status, 429);
+  assert.equal(acct.headers.get('retry-after'), '3600');
+  const { IP_LIMITS } = await import('../src/util.js');
+  assert.ok(IP_LIMITS.create_account.limit > IP_LIMITS.create.limit, 'the account budget is higher');
+});
+
+test('T-10 caps: at most LIMITS.openLivePerIp live no-account channels per IP, with a clear 409; members and messages stay capped', async () => {
+  const env = makeEnv();
+  env.opts = { ...env.opts, openCreate: true, limitIp: () => true };
+  const ip = '10.7.7.7';
+  const made = [];
+  for (let i = 0; i < LIMITS.openLivePerIp; i++) {
+    const r = await call(env, 'POST', '/hub/v1/channels', { ip, body: { name: `Mine ${i}` } });
+    assert.equal(r.status, 201, r.text);
+    made.push(r.json);
+  }
+  const over = await call(env, 'POST', '/hub/v1/channels', { ip, body: { name: 'One more' } });
+  assert.equal(over.status, 409);
+  assert.match(over.json.error, new RegExp(`At most ${LIMITS.openLivePerIp} channels made without an account`));
+  assert.equal((await call(env, 'POST', '/hub/v1/channels', { ip: '10.7.7.8', body: { name: 'Elsewhere' } })).status, 201, 'another IP is not affected');
+  assert.equal((await call(env, 'POST', '/hub/v1/channels', { ip, token: SAM, body: { name: 'Signed in' } })).status, 201, 'an owner on the same IP is not affected');
+  // Deleting one with its owner token frees a slot.
+  const gone = await call(env, 'DELETE', `/hub/v1/channels/${made[0].channel.channel_id}`, { token: made[0].owner_token });
+  assert.ok(gone.status < 300, gone.text);
+  assert.equal((await call(env, 'POST', '/hub/v1/channels', { ip, body: { name: 'Again' } })).status, 201);
+  assert.equal(env.DB.q('SELECT count(*) AS n FROM ch_channel WHERE open_ip_hash IS NOT NULL AND owner_ref NOT LIKE ?', 'open:%')[0].n, 0, 'only no-account channels carry the IP hash');
+  assert.ok(env.DB.q('SELECT open_ip_hash FROM ch_channel WHERE open_ip_hash IS NOT NULL').every((r) => !r.open_ip_hash.includes(ip)), 'the IP itself is never stored');
+  assert.equal(LIMITS.membersPerChannel, 8);
+  assert.ok(LIMITS.messagesPerChannel > 0 && LIMITS.postsPerMinute > 0);
+});
+
+test('T-10 expiry: a no-account create says when it is deleted; cleanup removes channels never used after openUnusedDays, keeps used ones', async () => {
+  const env = makeEnv();
+  env.opts = { ...env.opts, openCreate: true, limitIp: () => true };
+  const unused = await call(env, 'POST', '/hub/v1/channels', { body: { name: 'Unused' } });
+  const used = await call(env, 'POST', '/hub/v1/channels', { body: { name: 'Used', label: 'Muse' } });
+  assert.equal(unused.json.expiry.idle_days, LIMITS.openIdleDays);
+  const due = Date.parse(unused.json.expiry.unused_deleted_at) - Date.now();
+  assert.ok(Math.abs(due - LIMITS.openUnusedDays * 86_400_000) < 60_000, 'unused_deleted_at is openUnusedDays ahead');
+  assert.match(unused.json.expiry.note, /if nothing is posted by then/);
+  assert.equal((await newChannel(env)).expiry, undefined, 'an account channel does not expire this way');
+  const post = await call(env, 'POST', `/hub/v1/channels/${used.json.channel.channel_id}/messages`, { token: used.json.member.token, body: { text: 'hi' } });
+  assert.ok(post.status < 300, post.text);
+  const out = await cleanupChannels(env, { now: Date.now() + (LIMITS.openUnusedDays + 1) * 86_400_000 });
+  assert.equal(out.idleChannelsDeleted, 1);
+  assert.deepEqual(env.DB.q('SELECT name FROM ch_channel ORDER BY name').map((r) => r.name), ['Launch planning', 'Used']);
+});
+
+test('T-10 kill switch: a ch_setting row pauses no-account creates at once with a clear 503, no deploy; signed-in creates go on', async () => {
+  const env = makeEnv();
+  env.opts = { ...env.opts, openCreate: true, limitIp: () => true };
+  env.DB.q("INSERT OR REPLACE INTO ch_setting (key, value) VALUES ('open_create', 'off')");
+  const r = await call(env, 'POST', '/hub/v1/channels', { body: { name: 'Paused' } });
+  assert.equal(r.status, 503);
+  assert.equal(r.json.open_create, 'paused');
+  assert.match(r.json.error, /paused right now\. Sign in to create one/);
+  assert.equal(env.DB.q('SELECT count(*) AS n FROM ch_channel')[0].n, 0, 'nothing was made');
+  assert.equal((await call(env, 'POST', '/hub/v1/channels', { token: SAM, body: { name: 'Owner' } })).status, 201);
+  env.DB.q("DELETE FROM ch_setting WHERE key = 'open_create'");
+  assert.equal((await call(env, 'POST', '/hub/v1/channels', { body: { name: 'Back' } })).status, 201);
 });
 
 test('open create: cleanup deletes no-account channels after 30 days without a post, and leaves others', async () => {

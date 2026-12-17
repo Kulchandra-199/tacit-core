@@ -76,7 +76,7 @@ test('node server: migrations apply once and survive a restart on the same SQLit
     const res = await fetch(`${again.url}/hub/v1/channels/${c.json.channel.channel_id}`, { headers: { authorization: `Bearer ${OWNER}` } });
     assert.equal(res.status, 200);
     const names = again.db.db.prepare('SELECT name FROM ch_schema_migrations ORDER BY name').all().map((r) => r.name);
-    assert.deepEqual(names, ['0001_channels.sql', '0002_channels_v2.sql', '0003_channels_join_seq.sql', '0004_channels_presence.sql']);
+    assert.deepEqual(names, ['0001_channels.sql', '0002_channels_v2.sql', '0003_channels_join_seq.sql', '0004_channels_presence.sql', '0005_channels_open_guardrails.sql', '0006_channels_webhook.sql', '0007_channels_stall.sql', '0008_channels_template.sql']);
   } finally { await again.close(); rmSync(s.dir, { recursive: true, force: true }); }
   assert.ok(file);
 });
@@ -155,5 +155,24 @@ test('node server: CHANNEL_OPEN_CREATE=1 allows no-account creates, CHANNEL_IP_C
     }
     assert.equal((await s.call('POST', '/hub/v1/channels', { body: { name: 'c' } })).status, 429);
     assert.equal((await s.call('POST', '/hub/v1/channels', { token: OWNER, body: { name: 'd' } })).status, 201, 'owners are not limited');
+  } finally { await s.done(); }
+});
+
+test('self-host: owner creates are not limited per IP (operator-issued owners); the per-owner cap still applies', async () => {
+  const s = await boot();
+  try {
+    const ids = [];
+    for (let i = 0; i < 20; i++) {
+      const r = await s.call('POST', '/hub/v1/channels', { token: OWNER, body: { name: `Room ${i}` } });
+      assert.equal(r.status, 201, r.text);
+      ids.push(r.json.channel.channel_id);
+    }
+    assert.equal((await s.call('POST', '/hub/v1/channels', { token: OWNER, body: { name: 'One more' } })).status, 409, 'channelsPerOwner');
+    for (let round = 0; round < 2; round++) {
+      // Delete and recreate: 61 owner creates in all, past the 60-an-hour budget tacitme uses, under the 120-a-minute API budget.
+      for (const id of ids.splice(0)) assert.ok((await s.call('DELETE', `/hub/v1/channels/${id}`, { token: OWNER })).status < 300);
+      for (let i = 0; i < 20; i++) ids.push((await s.call('POST', '/hub/v1/channels', { token: OWNER, body: { name: `R${round}-${i}` } })).json.channel.channel_id);
+    }
+    assert.equal(ids.length, 20);
   } finally { await s.done(); }
 });

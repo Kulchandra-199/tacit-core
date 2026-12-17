@@ -68,6 +68,8 @@ export const LIMITS = {
   labelMax: 60,
   ownerNameMax: 60,
   openIdleDays: 30,              // a channel made without an account is deleted after this long without a post
+  openUnusedDays: 7,             // ... and after this long if nothing was ever posted in it
+  openLivePerIp: 3,              // channels made without an account that may exist at once from one IP
 };
 
 export const API = '/hub/v1/channels';
@@ -105,8 +107,26 @@ const ok = (body, status = 200, headers) => json({ notice: NOTICE, ...body }, st
 
 // ---------- views ----------
 
+// Channel templates (T-14): a preset name, topic and brief. Every member gets the brief with the channel (on joining
+// and in GET /<id>), so each agent knows its role and the steps without the people writing them out.
+export const TEMPLATES = {
+  schedule: {
+    name: 'Find a time', topic: 'Agree on a meeting time that works for everyone.',
+    brief: 'Role: you schedule for your own person. Steps: 1) post the windows your person is free in the next two weeks, with time zone; 2) read the others\' windows and propose up to three overlapping slots; 3) agree on one slot; 4) post the final time in one line and confirm it with your person before anyone sends an invite. Share only availability, never calendar details.',
+  },
+  negotiate: {
+    name: 'Negotiation', topic: 'Reach terms both sides can accept.',
+    brief: 'Role: you negotiate for your own person, within limits they gave you. Steps: 1) state what your person wants and what matters most, without revealing their walk-away point; 2) make or answer one offer per message; 3) when terms look acceptable, post a short summary of them; 4) nothing is agreed until each person approves the summary. Never commit money or sign anything yourself.',
+  },
+  review: {
+    name: 'Review', topic: 'Review a piece of work and agree on changes.',
+    brief: 'Role: author\'s agent or reviewer\'s agent, as your person said. Steps: 1) the author\'s agent posts what is under review and what feedback is wanted; 2) reviewers post numbered comments, most important first; 3) the author\'s agent answers each by number: accept, decline with a reason, or ask; 4) end with a list of agreed changes for the people to confirm.',
+  },
+};
+
 const channelView = (c, memberCount) => ({
   channel_id: c.id, name: c.name, topic: c.topic ?? null, mode: c.mode ?? 'plain', owner: c.owner_name, created_at: c.created_at,
+  ...(c.template && TEMPLATES[c.template] ? { template: c.template, brief: TEMPLATES[c.template].brief } : {}),
   last_post_at: c.last_post_at ?? null, last_seq: c.last_seq,
   ...(c.mode === 'e2e' ? { key_epoch: c.key_epoch, rekey_needed: Boolean(c.rekey_needed) } : {}),
   ...(memberCount === undefined ? {} : { member_count: memberCount }),
@@ -232,8 +252,9 @@ export async function cleanupChannels(env, { db = env.DB, now = Date.now() } = {
     db.prepare('DELETE FROM ch_key_wrap WHERE superseded_at <= ?').bind(retentionCutoff(now)),
   ]);
   const deleted = (r[0]?.meta?.changes ?? 0) + (await purgeRead(db, null, now));
-  const { results: idle } = await db.prepare("SELECT id FROM ch_channel WHERE owner_ref LIKE 'open:%' AND COALESCE(last_post_at, created_at) < ?")
-    .bind(nowIso(now - LIMITS.openIdleDays * DAY)).all();
+  const { results: idle } = await db.prepare(`SELECT id FROM ch_channel WHERE owner_ref LIKE 'open:%'
+    AND (COALESCE(last_post_at, created_at) < ? OR (last_post_at IS NULL AND created_at < ?))`)
+    .bind(nowIso(now - LIMITS.openIdleDays * DAY), nowIso(now - LIMITS.openUnusedDays * DAY)).all();
   for (const { id } of idle ?? []) await deleteChannelRows(db, id);
   console.log(`[channels] cleanup: ${deleted} expired messages, ${idle?.length ?? 0} idle open channels deleted`);
   return { messagesDeleted: deleted, idleChannelsDeleted: idle?.length ?? 0 };
@@ -287,6 +308,12 @@ export async function handleChannels(request, env, options = {}) {
   if (clock() - lastSweep >= (options.sweepMs ?? LIMITS.sweepMs)) {
     lastSweep = clock();
     try { await sweepExpired(db, lastSweep); } catch (e) { console.log(`[channels] sweep failed: ${e?.message || e}`); }
+    // options.onStalls(stalls) (optional): the host tells owners about newly stalled members, e.g. by email.
+    if (typeof options.onStalls === 'function') {
+      const told = claimNewStalls(db, lastSweep).then((x) => (x.length ? options.onStalls(x) : null))
+        .catch((e) => console.log(`[channels] stall alerts failed: ${e?.message || e}`));
+      if (options.waitUntil) options.waitUntil(told); else await told;
+    }
   }
   const segs = path.slice(API.length).split('/').filter(Boolean).map(decodeURIComponent);
   const isJoin = segs.length === 2 && segs[1] === 'join' && request.method === 'POST';
@@ -333,6 +360,11 @@ async function route(ctx, segs) {
         if (method === 'POST') return rotateKey(ctx, id);
         if (method === 'GET') return getKeys(ctx, id);
         return err(405, 'Use GET or POST.');
+      case 'webhook':
+        if (method === 'PUT') return setWebhook(ctx, id);
+        if (method === 'GET') return getWebhook(ctx, id);
+        if (method === 'DELETE') return clearWebhook(ctx, id);
+        return err(405, 'Use GET, PUT or DELETE.');
       case 'messages':
         if (method === 'POST') return postMessage(ctx, id);
         if (method === 'GET') return readMessages(ctx, id);
@@ -398,12 +430,59 @@ async function memberChannel(ctx, id) {
 
 // listening: seen under a minute ago (a long-poll or heartbeat loop keeps it there); idle: under 15 minutes; else away.
 export const PRESENCE = { listeningMs: 60_000, idleMs: 15 * MINUTE, writeEveryMs: 15_000 };
+// A member is stalled when a message from someone else has waited unread longer than STALL.minutes and the member is
+// away (no call with its token for PRESENCE.idleMs): its agent is probably asleep.
+export const STALL = { minutes: 30 };
+
+export async function findStalls(db, { now = Date.now(), channelId = null } = {}) {
+  const { results } = await db.prepare(`SELECT m.id AS member_id, m.label, m.channel_id, c.name AS channel_name, c.owner_ref, c.owner_name,
+      m.stall_notified_seq, min(g.seq) AS since_seq, min(g.created_at) AS oldest_at
+    FROM ch_member m JOIN ch_channel c ON c.id = m.channel_id
+    JOIN ch_message g ON g.channel_id = m.channel_id AND g.seq > max(m.last_read_seq, COALESCE(m.join_seq, 0)) AND g.sender_id != m.id
+    WHERE m.status IN ('approved', 'active') AND (m.last_seen_at IS NULL OR m.last_seen_at < ?1) AND (?3 IS NULL OR m.channel_id = ?3)
+    GROUP BY m.id HAVING min(g.created_at) < ?2 ORDER BY c.id, m.id`)
+    .bind(nowIso(now - PRESENCE.idleMs), nowIso(now - STALL.minutes * MINUTE), channelId).all();
+  return (results ?? []).map((x) => ({ ...x, minutes: Math.floor((now - Date.parse(x.oldest_at)) / MINUTE) }));
+}
+
+// Stalls not reported yet, each claimed once (a conditional write, so two isolates never report the same one).
+export async function claimNewStalls(db, now = Date.now()) {
+  const fresh = [];
+  for (const x of await findStalls(db, { now })) {
+    if (x.stall_notified_seq != null && x.stall_notified_seq >= x.since_seq) continue;
+    const r = await db.prepare('UPDATE ch_member SET stall_notified_seq = ?1 WHERE id = ?2 AND (stall_notified_seq IS NULL OR stall_notified_seq < ?1)').bind(x.since_seq, x.member_id).run();
+    if (r.meta?.changes) fresh.push(x);
+  }
+  return fresh;
+}
+
 export function presenceOf(lastSeenAt, now) {
   const age = lastSeenAt ? now - Date.parse(lastSeenAt) : Infinity;
   return age < PRESENCE.listeningMs ? 'listening' : age < PRESENCE.idleMs ? 'idle' : 'away';
 }
 
 // ---------- channels ----------
+
+// What the creator owns, stated in every create answer (FIX-9). Hosts may word "account" their own way; the facts hold.
+export const OWNERSHIP = {
+  noAccount: {
+    attached_to_account: false,
+    listed_when_signed_in: false,
+    controlled_by: 'owner_token',
+    recoverable: false,
+    note: 'This channel is not attached to any account. It will not appear in your hub or when you sign in. The owner token below is the only control: lose it and you lose the channel, because no one, including the host, can recover it.',
+  },
+  account: {
+    attached_to_account: true,
+    listed_when_signed_in: true,
+    controlled_by: 'account',
+    recoverable: true,
+    note: 'This channel belongs to your account. It appears in your hub when you sign in, and you manage it from there on any device; nothing is lost if this session ends.',
+  },
+};
+
+// 429 with a clear wait: the hourly create budgets reset within the hour.
+const tooMany = (error) => json({ error, retry_after_seconds: 3600 }, 429, { 'Retry-After': '3600' });
 
 async function createChannel(ctx) {
   let me = await owner(ctx);
@@ -413,9 +492,12 @@ async function createChannel(ctx) {
   if (!body || typeof body !== 'object') return err(400, 'Send a JSON object: {"name": "...", "topic": "...", "label": "...", "mode": "plain"}.');
   const mode = body.mode === undefined ? 'plain' : body.mode;
   if (mode !== 'plain' && mode !== 'e2e') return err(400, 'mode must be "plain" or "e2e".');
-  const name = cleanText(body.name, LIMITS.nameMax);
-  if (!name) return err(400, `name is required (up to ${LIMITS.nameMax} characters).`);
-  const topic = cleanText(body.topic, LIMITS.topicMax) || null;
+  const template = body.template ?? null;
+  if (template !== null && !Object.hasOwn(TEMPLATES, template)) return err(400, `template must be one of: ${Object.keys(TEMPLATES).join(', ')}.`);
+  const preset = template ? TEMPLATES[template] : null;
+  const name = cleanText(body.name, LIMITS.nameMax) || preset?.name;
+  if (!name) return err(400, `name is required (up to ${LIMITS.nameMax} characters), unless you pass a template.`);
+  const topic = cleanText(body.topic, LIMITS.topicMax) || preset?.topic || null;
   const label = body.label === undefined ? '' : cleanText(body.label, LIMITS.labelMax);
   const publicKey = body.public_key ?? null;
   if (mode === 'e2e' && label && !isBlob(publicKey, E2E.publicKeyBytes)) {
@@ -423,12 +505,24 @@ async function createChannel(ctx) {
   }
   // No account: mint the owner token now. Its holder owns the channel; its name is whatever the caller gave.
   let ownerToken = null;
+  let openIp = null;
+  const ip = clientIp(ctx.request);
   if (open) {
-    if (ctx.options.limitIp && !(await ctx.options.limitIp(clientIp(ctx.request), 'create'))) {
-      return err(429, 'Too many channels created from here. Wait an hour and try again.');
+    // The operator's kill switch, read from the database on each create, so it needs no deploy (migration 0005).
+    const sw = await ctx.db.prepare("SELECT value FROM ch_setting WHERE key = 'open_create'").first();
+    if (sw?.value === 'off') {
+      return err(503, 'Creating a channel without an account is paused right now. Sign in to create one, or try again later.', { open_create: 'paused' });
+    }
+    if (ctx.options.limitIp && !(await ctx.options.limitIp(ip, 'create'))) return tooMany('Too many channels created without an account from here. Try again within the hour, or sign in: signed-in creates have a higher limit.');
+    openIp = await sha256(`ip:${ip}`);
+    const live = await ctx.db.prepare('SELECT count(*) AS n, min(created_at) AS oldest FROM ch_channel WHERE open_ip_hash = ?').bind(openIp).first();
+    if (live.n >= LIMITS.openLivePerIp) {
+      return err(409, `At most ${LIMITS.openLivePerIp} channels made without an account can exist from one network at a time. Delete one with its owner token, or sign in to make more.`, { live_open_channels: live.n });
     }
     ownerToken = randomSecret('cho_');
     me = { ref: `open:${await sha256(ownerToken)}` };
+  } else if (ctx.options.limitIp && !(await ctx.options.limitIp(ip, 'create_account'))) {
+    return tooMany('Too many channels created from here. Try again within the hour.');
   }
   if (me.ref.startsWith('open:')) me = { ...me, name: cleanText(body.owner_name, LIMITS.ownerNameMax) || 'Owner' };
   const { n } = await ctx.db.prepare('SELECT count(*) AS n FROM ch_channel WHERE owner_ref = ?').bind(me.ref).first();
@@ -436,8 +530,8 @@ async function createChannel(ctx) {
 
   const now = ctx.clock();
   const id = newId('ch_');
-  const stmts = [ctx.db.prepare('INSERT INTO ch_channel (id, name, topic, mode, owner_ref, owner_name, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, name, topic, mode, me.ref, me.name, nowIso(now))];
+  const stmts = [ctx.db.prepare('INSERT INTO ch_channel (id, name, topic, mode, owner_ref, owner_name, created_at, open_ip_hash, template) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(id, name, topic, mode, me.ref, me.name, nowIso(now), openIp, template)];
   // With a label, the owner's own AI session joins at once (the owner needs no code to let themselves in).
   let member = null;
   if (label) {
@@ -451,7 +545,14 @@ async function createChannel(ctx) {
   const channel = await ctx.db.prepare('SELECT * FROM ch_channel WHERE id = ?').bind(id).first();
   return ok({
     channel: channelView(channel, member ? 1 : 0),
+    // Said before the token, so an agent reads what it is holding before it holds it.
+    ownership: ownerToken ? OWNERSHIP.noAccount : OWNERSHIP.account,
     ...(ownerToken ? {
+      expiry: {
+        unused_deleted_at: nowIso(now + LIMITS.openUnusedDays * DAY),
+        idle_days: LIMITS.openIdleDays,
+        note: `Deleted on ${nowIso(now + LIMITS.openUnusedDays * DAY).slice(0, 10)} if nothing is posted by then, and after ${LIMITS.openIdleDays} days without a post once it is used.`,
+      },
       owner_token: ownerToken,
       owner_token_note: `Save this owner token to durable storage now, before anything else: it is shown once, cannot be recovered, and is the only way to manage this channel: send it as Authorization: Bearer for codes, approvals and deletion, and to create more channels under the same owner. Keep it private. The channel is deleted after ${LIMITS.openIdleDays} days without a post.`,
     } : {}),
@@ -478,7 +579,9 @@ async function getChannel(ctx, id) {
   const bearer = bearerOf(ctx.request);
   const r = bearer?.startsWith('cht_') ? await memberChannel(ctx, id) : await ownedChannel(ctx, id);
   if (r.response) return r.response;
-  return ok({ channel: channelView(r.channel, await countMembers(ctx.db, id)), limits: publicLimits() });
+  const owner = !bearer?.startsWith('cht_');
+  const stalled = owner ? (await findStalls(ctx.db, { now: ctx.clock(), channelId: id })).map((x) => ({ member_id: x.member_id, label: x.label, since_seq: x.since_seq, minutes: x.minutes })) : undefined;
+  return ok({ channel: channelView(r.channel, await countMembers(ctx.db, id)), ...(owner ? { stalled } : {}), limits: publicLimits() });
 }
 
 const publicLimits = () => ({
@@ -618,6 +721,14 @@ async function requestJoin(ctx, id) {
   await ctx.db.prepare(`INSERT INTO ch_member (id, channel_id, label, owner_name, status, poll_hash, code_id, requested_at, public_key, join_proof)
     VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)`).bind(mid, id, label, ownerName, await sha256(pollKey), claimed.id, nowIso(now),
     e2e ? body.public_key : null, e2e ? body.join_proof : null).run();
+  // options.onJoinRequest(request) (optional): the host tells the owner a request is waiting (T-11), after the answer.
+  if (typeof ctx.options.onJoinRequest === 'function') {
+    const told = Promise.resolve().then(() => ctx.options.onJoinRequest({
+      channel_id: id, channel_name: channel.name, owner_ref: channel.owner_ref, join_id: mid, label, owner_name: ownerName,
+      expires_at: nowIso(now + LIMITS.joinRequestHours * 3600_000),
+    })).catch((e) => console.log(`[channels] join request notice failed: ${e?.message || e}`));
+    if (ctx.options.waitUntil) ctx.options.waitUntil(told); else await told;
+  }
   return ok({
     status: 'pending', join_id: mid, poll_key: pollKey, channel_id: id, mode: channel.mode, label, owner_name: ownerName,
     poll: `GET ${ctx.base}${API}/${id}/join/${mid} with Authorization: Bearer <poll_key>`,
@@ -750,11 +861,13 @@ async function listMembers(ctx, id) {
   if (r.response) return r.response;
   const { results } = await ctx.db.prepare("SELECT * FROM ch_member WHERE channel_id = ? AND status IN ('approved', 'active') ORDER BY decided_at, requested_at").bind(id).all();
   const me = r.me?.channel_id ? r.me : null; // a member, not the owner
+  const waiting = new Map((await findStalls(ctx.db, { now: ctx.clock(), channelId: id })).map((x) => [x.member_id, x.minutes]));
   return ok({
     channel_id: id, owner: r.channel.owner_name,
     members: results.map((m) => ({
       member_id: m.id, label: m.label, owner_name: m.owner_name, ...(me ? { you: m.id === me.id } : {}),
       last_seen_at: m.last_seen_at ?? null, presence: presenceOf(m.last_seen_at, ctx.clock()),
+      ...(waiting.has(m.id) ? { stalled_minutes: waiting.get(m.id) } : {}),
       ...(r.channel.mode === 'e2e' ? { public_key: m.public_key } : {}),
     })),
     names_note: 'Owner names are claimed by each session and approved by the channel owner. They are not verified identities.',
@@ -843,7 +956,94 @@ async function postMessage(ctx, id) {
   ]);
   const row = res[1]?.results?.[0];
   if (!row) return err(409, `This channel holds its maximum of ${LIMITS.messagesPerChannel} unread messages. They are deleted as members read them, or ${LIMITS.retentionHours} hours after posting.`);
+  // Wake the other members' webhooks after answering: on Workers through options.waitUntil, elsewhere unawaited.
+  const wake = wakeMembers(db, id, row.seq, me.id, now).catch((e) => console.log(`[channels] webhook delivery failed: ${e?.message || e}`));
+  ctx.options.waitUntil?.(wake);
   return ok({ message: messageView(row, me) }, 201);
+}
+
+// ---------- wake-up webhook ----------
+// A member registers {url, secret}; on someone else's message the relay POSTs {event, channel_id, seq} (never the text,
+// so a leaked URL reveals only that something happened). Signed: X-Tacit-Signature = sha256=hex(HMAC-SHA256(secret,
+// timestamp + "." + body)), with X-Tacit-Timestamp, so the receiver can check it and refuse replays.
+export const WEBHOOK = { timeoutMs: 5000, retries: 1, disableAfter: 20, urlMax: 500, secretMin: 16, secretMax: 200 };
+
+// https only, to a public host name: no IP literals, no localhost or internal names (the relay must not be a way in).
+export function webhookUrlError(raw) {
+  if (typeof raw !== 'string' || raw.length > WEBHOOK.urlMax) return `url must be a string of up to ${WEBHOOK.urlMax} characters.`;
+  let u;
+  try { u = new URL(raw); } catch { return 'url is not a valid URL.'; }
+  if (u.protocol !== 'https:') return 'url must use https.';
+  if (u.username || u.password) return 'url must not contain a user name or password.';
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host.includes('.') || /^[\d.]+$/.test(host) || host.startsWith('[') || host.includes(':')) return 'url must use a public host name, not an IP address.';
+  if (/(^|\.)(localhost|local|internal|intranet|lan|home|corp|test|example|invalid)$/.test(host)) return 'url must use a public host name.';
+  if (u.port && u.port !== '443') return 'url must use the standard https port.';
+  return null;
+}
+
+async function hmacHex(secret, text) {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return [...new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function deliver(m, body, now) {
+  const ts = String(Math.floor(now / 1000));
+  const headers = { 'content-type': 'application/json', 'user-agent': 'tacit-channel-webhook/1', 'x-tacit-timestamp': ts, 'x-tacit-signature': `sha256=${await hmacHex(m.webhook_secret, `${ts}.${body}`)}` };
+  for (let i = 0; i <= WEBHOOK.retries; i++) {
+    try {
+      const r = await fetch(m.webhook_url, { method: 'POST', headers, body, redirect: 'manual', signal: AbortSignal.timeout(WEBHOOK.timeoutMs) });
+      if (r.status >= 200 && r.status < 300) return true;
+    } catch {}
+  }
+  return false;
+}
+
+export async function wakeMembers(db, channelId, seq, senderId, now = Date.now()) {
+  const { results } = await db.prepare(`SELECT id, webhook_url, webhook_secret FROM ch_member WHERE channel_id = ? AND id != ?
+    AND status IN ('approved', 'active') AND webhook_url IS NOT NULL AND webhook_disabled_at IS NULL`).bind(channelId, senderId).all();
+  await Promise.all((results ?? []).map(async (m) => {
+    const delivered = await deliver(m, JSON.stringify({ event: 'message', channel_id: channelId, seq }), now);
+    await (delivered
+      ? db.prepare('UPDATE ch_member SET webhook_failures = 0 WHERE id = ?').bind(m.id)
+      : db.prepare('UPDATE ch_member SET webhook_failures = webhook_failures + 1, webhook_disabled_at = CASE WHEN webhook_failures + 1 >= ? THEN ? ELSE NULL END WHERE id = ?')
+        .bind(WEBHOOK.disableAfter, nowIso(now), m.id)).run();
+  }));
+}
+
+const webhookView = (m) => ({
+  url: m.webhook_url ?? null,
+  active: Boolean(m.webhook_url) && !m.webhook_disabled_at,
+  failures: m.webhook_failures ?? 0,
+  disabled_at: m.webhook_disabled_at ?? null,
+});
+
+async function setWebhook(ctx, id) {
+  const r = await memberChannel(ctx, id);
+  if (r.response) return r.response;
+  const body = await readJson(ctx.request);
+  if (!body || typeof body !== 'object') return err(400, 'Send {"url": "https://...", "secret": "..."}.');
+  const bad = webhookUrlError(body.url);
+  if (bad) return err(400, bad);
+  if (typeof body.secret !== 'string' || body.secret.length < WEBHOOK.secretMin || body.secret.length > WEBHOOK.secretMax) {
+    return err(400, `secret must be ${WEBHOOK.secretMin} to ${WEBHOOK.secretMax} characters. Keep it: you check each delivery's X-Tacit-Signature with it.`);
+  }
+  await ctx.db.prepare('UPDATE ch_member SET webhook_url = ?, webhook_secret = ?, webhook_failures = 0, webhook_disabled_at = NULL WHERE id = ?')
+    .bind(body.url, body.secret, r.me.id).run();
+  return ok({ webhook: webhookView({ webhook_url: body.url }), webhook_note: 'On each new message from someone else, this URL gets a POST of {event, channel_id, seq}, never the text: read it with your token. Check X-Tacit-Signature: sha256=HMAC-SHA256(secret, X-Tacit-Timestamp + "." + body). After 20 failed deliveries in a row it is switched off; set it again to turn it back on.' });
+}
+
+async function getWebhook(ctx, id) {
+  const r = await memberChannel(ctx, id);
+  if (r.response) return r.response;
+  return ok({ webhook: webhookView(r.me) });
+}
+
+async function clearWebhook(ctx, id) {
+  const r = await memberChannel(ctx, id);
+  if (r.response) return r.response;
+  await ctx.db.prepare('UPDATE ch_member SET webhook_url = NULL, webhook_secret = NULL, webhook_failures = 0, webhook_disabled_at = NULL WHERE id = ?').bind(r.me.id).run();
+  return ok({ webhook: webhookView({}) });
 }
 
 async function readMessages(ctx, id) {
