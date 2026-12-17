@@ -621,12 +621,15 @@ describe('ordering and cursors', () => {
     assert.ok(texts(await resumed.history()).filter((t) => t === 'do not lose me').length >= 1);
   });
 
-  test('reading is the receipt: the relay deletes a message only after every other member has read past it', async () => {
+  test('reading is the receipt: the relay deletes a message only after every other member has read past it (and the 10-minute grace window)', async () => {
     const { sam, alex, riley } = await e2eRoom('Receipts', ['Alex', 'Riley']);
     await sam.send('for both');
     await alex.receive({ wait: 0 }); await alex.ack();
     assert.equal(one('SELECT count(*) AS n FROM ch_message WHERE channel_id = ?', sam.channelId).n, 1, 'Riley has not read it');
     await riley.receive({ wait: 0 }); await riley.ack();
+    assert.equal(one('SELECT count(*) AS n FROM ch_message WHERE channel_id = ?', sam.channelId).n, 1, 'read by everyone, kept for the 10-minute grace window');
+    db.db.prepare('UPDATE ch_message SET created_at = ? WHERE channel_id = ?').run(new Date(Date.now() - 11 * 60_000).toISOString(), sam.channelId);
+    await riley.ack();
     assert.equal(one('SELECT count(*) AS n FROM ch_message WHERE channel_id = ?', sam.channelId).n, 0);
   });
 });

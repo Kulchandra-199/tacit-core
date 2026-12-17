@@ -91,7 +91,13 @@ export async function startServer({ env = process.env, db, port, host, extra } =
     create: { limit: Number(env.CHANNEL_IP_CREATES_PER_HOUR) || IP_LIMITS.create.limit, windowMs: IP_LIMITS.create.windowMs },
   };
   const handler = makeHandler({ env, db, trustProxy: env.TRUST_PROXY === '1', publicUrl: env.CHANNEL_PUBLIC_URL || undefined, limitIp: ipLimiter(limits), extra });
-  const server = createServer(handler);
+  // Requests still running (a long-poll can wait up to LIMITS.maxWaitS) finish before close() shuts the database.
+  const inflight = new Set();
+  const server = createServer((req, res) => {
+    const p = handler(req, res);
+    inflight.add(p);
+    p.finally(() => inflight.delete(p));
+  });
   // Long-polls hold a request for up to LIMITS.maxWaitS seconds; keep sockets open a little longer than that.
   server.requestTimeout = (LIMITS.maxWaitS + 35) * 1000;
   server.keepAliveTimeout = 65_000;
@@ -101,7 +107,7 @@ export async function startServer({ env = process.env, db, port, host, extra } =
   timer.unref();
   await new Promise((ok) => server.listen(port ?? Number(env.PORT || 8787), host ?? env.HOST ?? '0.0.0.0', ok));
   const { port: p } = server.address();
-  const close = () => new Promise((ok) => { clearInterval(timer); server.closeAllConnections?.(); server.close(() => { db.close?.(); ok(); }); });
+  const close = () => new Promise((ok) => { clearInterval(timer); server.closeAllConnections?.(); server.close(async () => { await Promise.allSettled([...inflight]); db.close?.(); ok(); }); });
   return { server, db, url: `http://127.0.0.1:${p}`, close };
 }
 

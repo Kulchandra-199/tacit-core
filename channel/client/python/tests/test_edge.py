@@ -659,6 +659,10 @@ class OrderingAndCursors(unittest.TestCase):
         self.assertEqual(count("SELECT count(*) FROM ch_message WHERE channel_id = ?", sam.channel_id), 1)
         riley.receive(wait=0)
         riley.ack()
+        self.assertEqual(count("SELECT count(*) FROM ch_message WHERE channel_id = ?", sam.channel_id), 1)
+        past_grace = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 11 * 60))
+        SRV.execute("UPDATE ch_message SET created_at = ? WHERE channel_id = ?", past_grace, sam.channel_id)
+        riley.ack()
         self.assertEqual(count("SELECT count(*) FROM ch_message WHERE channel_id = ?", sam.channel_id), 0)
 
 

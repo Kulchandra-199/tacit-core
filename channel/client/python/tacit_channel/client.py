@@ -206,6 +206,13 @@ def _is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def _sender_fields(meta):
+    """seq and the sender as fields of their own (the relay sends them too, from version 2.1), read from the metadata
+    the relay has always sent, so they are there with any relay version. The relay's from string is never kept."""
+    return {"seq": meta.get("seq"), "sender": {"member_id": meta.get("sender_member_id"), "label": meta.get("sender_label"),
+                                               "owner_name": meta.get("sender_owner")}}
+
+
 def _valid_messages_answer(r, e2e):
     """The shape receive() relies on, checked before the cursor, keys or vault change."""
     if not isinstance(r, dict) or not isinstance(r.get("messages"), list):
@@ -405,7 +412,7 @@ class Channel:
         if client_id:
             meta["client_message_id"] = client_id
         view = {k: v for k, v in m.items() if k != "from"}
-        view.update(parts=parts, metadata=meta)
+        view.update(_sender_fields(meta), parts=parts, metadata=meta)
         self.vault.append(view)
         return view
 
@@ -534,7 +541,8 @@ class Channel:
 
     def _open(self, m):
         meta = dict(m.get("metadata") or {})
-        base = {"kind": "message", "messageId": m.get("messageId"), "contextId": m.get("contextId"), "role": m.get("role")}
+        base = {"kind": "message", "messageId": m.get("messageId"), "contextId": m.get("contextId"), "role": m.get("role"),
+                **_sender_fields(meta)}
         # In an e2e channel every message must be ciphertext: anything else came from the relay, not a member.
         if not meta.get("e2e") and self.mode == "e2e":
             meta.update(rejected=True, error="refused: not encrypted, but this channel is end-to-end encrypted")

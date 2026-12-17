@@ -39,11 +39,20 @@ class MessageMetadata(TypedDict, total=False):
     """Refused: superseded or malformed key epoch, or not encrypted in an e2e channel; parts is []."""
     error: str
 
+class Sender(TypedDict):
+    """Who sent a message. owner_name is the name the sender claims to act for, not verified."""
+    member_id: str
+    label: str
+    owner_name: str
+
 class Message(TypedDict):
     kind: Literal["message"]
     messageId: str
     contextId: str
     role: str
+    seq: int
+    """The same as metadata["seq"]."""
+    sender: Sender
     parts: List[Part]
     metadata: MessageMetadata
 

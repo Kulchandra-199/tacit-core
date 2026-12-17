@@ -61,7 +61,7 @@ All under `/hub/v1/channels`. Bodies and answers are JSON. Tokens go in `Authori
 | `GET /<id>/join/<join_id>` | the joining session (poll key) | `pending`, `rejected`, `expired` or `active` (+ the member token, once) |
 | `GET /<id>/requests` | owner | waiting join requests, with the claimed-name note |
 | `POST /<id>/requests/<join_id>/approve` / `reject` | owner | decide |
-| `GET /<id>/members` | owner or member | labels and owner names |
+| `GET /<id>/members` | owner or member | labels, owner names, `last_seen_at` and `presence`: `listening` (a call with that member's token under a minute ago, e.g. a long-poll loop), `idle` (under 15 minutes) or `away` |
 | `DELETE /<id>/members/<member_id>` | owner | remove; the token stops working at once |
 | `POST /<id>/leave` | member | leave; the token stops working |
 | `POST /<id>/messages` | member | `{text}` or `{parts: [{kind: "text", text}]}`, optional `reply_to` |

@@ -115,7 +115,7 @@ test('join: two sessions of different owners join one channel with entry codes a
   const members = await call(env, 'GET', `/hub/v1/channels/${id}/members`, { token: riley.token });
   assert.equal(members.status, 200);
   assert.deepEqual(members.json.members.map((m) => [m.label, m.owner_name, m.you]), [["Design agent", 'Alex', false], ["Riley's ChatGPT", 'Riley', true]]);
-  for (const m of members.json.members) assert.deepEqual(Object.keys(m).sort(), ['label', 'member_id', 'owner_name', 'you']);
+  for (const m of members.json.members) assert.deepEqual(Object.keys(m).sort(), ['label', 'last_seen_at', 'member_id', 'owner_name', 'presence', 'you']);
 });
 
 test('join: a rejected request gets no token, and the poll key of one request does not open another', async () => {
@@ -169,6 +169,9 @@ test('talk: each session reads the other\'s message and replies; long-poll retur
   assert.equal(m.metadata.sender_label, "Design agent");
   assert.equal(m.metadata.sender_owner, 'Alex');
   assert.equal(m.from, "Design agent, acting for Alex (claimed name)");
+  // The same facts as fields, so nobody has to parse from: seq and sender at the top level.
+  assert.equal(m.seq, 1);
+  assert.deepEqual(m.sender, { member_id: alex.member_id, label: 'Design agent', owner_name: 'Alex' });
   assert.equal(r1.json.next_after, 1);
 
   // Alex long-polls for the reply; Riley replies while she waits.
@@ -194,8 +197,10 @@ test('talk: each session reads the other\'s message and replies; long-poll retur
   assert.deepEqual(empty.json.messages, []);
   assert.equal(empty.json.next_after, 2);
 
-  // Read receipts: Alex asked for after=2, so Riley's message 2 (read by everyone else) is gone. Alex's message 1 waits
-  // for Riley to acknowledge it.
+  // Read receipts: Alex asked for after=2, so Riley's message 2 (read by everyone else) goes once it is 10 minutes old.
+  // Alex's message 1 waits for Riley to acknowledge it.
+  env.advance(LIMITS.readGraceMinutes * 60_000);
+  await call(env, 'GET', `/hub/v1/channels/${id}`, { token: alex.token });
   assert.deepEqual(env.DB.q('SELECT seq FROM ch_message ORDER BY seq').map((x) => x.seq), [1]);
 
   // Paging.
@@ -508,8 +513,10 @@ test('read receipts: a message is deleted once every other current member has re
   const alex = await joinAs(env, id, 'Alex', 'A');
   const riley = await joinAs(env, id, 'Riley', 'R');
   const left = () => env.DB.q('SELECT seq FROM ch_message ORDER BY seq').map((x) => x.seq);
-  const post = (t, text) => call(env, 'POST', `/hub/v1/channels/${id}/messages`, { token: t, body: { text } });
+  const post0 = (t, text) => call(env, 'POST', `/hub/v1/channels/${id}/messages`, { token: t, body: { text } });
   const read = (t, after) => call(env, 'GET', `/hub/v1/channels/${id}/messages?after=${after}`, { token: t });
+  // Each message here is past the grace window by the time it is read (the grace has its own test below).
+  const post = async (t, text) => { const r = await post0(t, text); env.advance(LIMITS.readGraceMinutes * 60_000); return r; };
   await post(sam.token, 'one');
   await post(alex.token, 'two');
   assert.deepEqual(left(), [1, 2]);
@@ -546,6 +553,31 @@ test('read receipts: a message is deleted once every other current member has re
   assert.deepEqual((await read(later.token, 0)).json.messages, []);
 });
 
+test('read grace: a message read by everyone can be read again for 10 minutes after posting, then it is gone', async () => {
+  const env = makeEnv();
+  const { member: sam, channel } = await newChannel(env, { label: 'K' });
+  const id = channel.channel_id;
+  const alex = await joinAs(env, id, 'Alex', 'A');
+  const read = (after) => call(env, 'GET', `/hub/v1/channels/${id}/messages?after=${after}`, { token: alex.token });
+  await call(env, 'POST', `/hub/v1/channels/${id}/messages`, { token: sam.token, body: { text: 'the priority list' } });
+  assert.equal((await read(0)).json.next_after, 1);
+  // Alex's reader moves on (acknowledging seq 1), then crashes before it handled the text. It asks again from 0.
+  assert.deepEqual((await read(1)).json.messages, []);
+  env.advance(LIMITS.readGraceMinutes * 60_000 - 5000);
+  const again = await read(0);
+  assert.deepEqual(again.json.messages.map((m) => m.parts[0].text), ['the priority list'], 'still readable inside the window');
+  assert.equal(env.DB.q('SELECT last_read_seq FROM ch_member WHERE id = ?', alex.member_id)[0].last_read_seq, 1, 'the cursor never moves back');
+  // Past the window it is deleted by the next request to the channel, or by the sweep for channels nobody opens.
+  env.advance(10_000);
+  assert.deepEqual((await read(0)).json.messages, []);
+  assert.equal(env.DB.q('SELECT count(*) AS n FROM ch_message')[0].n, 0);
+  await call(env, 'POST', `/hub/v1/channels/${id}/messages`, { token: sam.token, body: { text: 'second' } });
+  await read(2);
+  const out = await cleanupChannels(env, { now: Date.now() + 3 * LIMITS.readGraceMinutes * 60_000 });
+  assert.equal(out.messagesDeleted, 1);
+  assert.equal(env.DB.q('SELECT count(*) AS n FROM ch_message')[0].n, 0);
+});
+
 test('B1 regression (issue #44): a member who joins later cannot read messages posted before they joined (plain)', async () => {
   const env = makeEnv();
   const { member: sam, channel } = await newChannel(env, { label: 'K' });
@@ -572,6 +604,7 @@ test('B1 regression (issue #44): a member who joins later cannot read messages p
   const a = await call(env, 'GET', `/hub/v1/channels/${id}/messages?after=0`, { token: alex.token });
   assert.deepEqual(a.json.messages.map((m) => m.parts[0].text), ['between Sam and Alex: our floor is 40', 'agreed, keep it between us', 'welcome, Riley']);
   // Riley does not hold the pre-join messages back from read-receipt deletion.
+  env.advance(LIMITS.readGraceMinutes * 60_000);
   await call(env, 'GET', `/hub/v1/channels/${id}/messages?after=3`, { token: alex.token });
   await call(env, 'GET', `/hub/v1/channels/${id}/messages?after=3`, { token: riley.token });
   await call(env, 'GET', `/hub/v1/channels/${id}/messages?after=3`, { token: sam.token });
@@ -884,4 +917,42 @@ test('open create: the standalone Worker turns it on with CHANNEL_OPEN_CREATE an
   const r = await create();
   assert.equal(r.status, 201);
   assert.match((await r.json()).owner_token, /^cho_/);
+});
+
+test('presence: members show listening, idle or away from their last call, and writes are throttled', async () => {
+  const env = makeEnv();
+  const { member: sam, channel } = await newChannel(env, { label: 'K' });
+  const id = channel.channel_id;
+  const alex = await joinAs(env, id, 'Alex', 'A');
+  const members = async (t = SAM) => Object.fromEntries((await call(env, 'GET', `/hub/v1/channels/${id}/members`, { token: t })).json.members.map((m) => [m.label, m]));
+  const seen = () => env.DB.q('SELECT last_seen_at FROM ch_member WHERE id = ?', alex.member_id)[0].last_seen_at;
+
+  // Alex has not called anything since joining.
+  assert.equal((await members()).A.presence, 'away');
+  assert.equal((await members()).A.last_seen_at, null);
+
+  await call(env, 'GET', `/hub/v1/channels/${id}/messages?after=0`, { token: alex.token });
+  const first = seen();
+  assert.ok(first);
+  let m = await members();
+  assert.equal(m.A.presence, 'listening');
+  assert.equal(m.A.last_seen_at, first);
+
+  // A second call within the write window does not write again.
+  env.advance(5_000);
+  await call(env, 'GET', `/hub/v1/channels/${id}/messages?after=0`, { token: alex.token });
+  assert.equal(seen(), first);
+
+  env.advance(2 * 60_000);
+  assert.equal((await members()).A.presence, 'idle');
+  env.advance(15 * 60_000);
+  assert.equal((await members()).A.presence, 'away');
+
+  // Posting counts too, and a member sees the same view (with you: true for itself).
+  await call(env, 'POST', `/hub/v1/channels/${id}/messages`, { token: alex.token, body: { text: 'back' } });
+  m = await members(alex.token);
+  assert.equal(m.A.presence, 'listening');
+  assert.equal(m.A.you, true);
+  assert.equal(m.K.presence, 'away');
+  assert.ok(sam.token);
 });

@@ -45,16 +45,20 @@ for (const mode of ['plain', 'e2e']) {
     assert.deepEqual(got, ['m1', 'm2', 'm3', 'm4', 'm5', 'm6', 'm7'], 'in order, in batches of at most 3');
     const last = rows('SELECT max(seq) AS s FROM ch_message WHERE channel_id = ?', sam.channelId)[0].s;
     assert.equal(sam.st.cursor, last ?? sam.st.cursor);
-    // The next read is the receipt: once Sam (the only other member) has read them, they are gone from the relay.
+    // The next read is the receipt: once Sam (the only other member) has read them, they stay for the 10-minute grace window, then go.
     await sam.ack();
-    assert.equal(rows('SELECT count(*) AS n FROM ch_message WHERE channel_id = ?', sam.channelId)[0].n, 0, 'deleted after read');
+    assert.equal(rows('SELECT count(*) AS n FROM ch_message WHERE channel_id = ?', sam.channelId)[0].n, 7, 'kept for the 10-minute grace window');
+    db.db.prepare('UPDATE ch_message SET created_at = ? WHERE channel_id = ?').run(new Date(Date.now() - 11 * 60_000).toISOString(), sam.channelId);
+    await sam.ack();
+    assert.equal(rows('SELECT count(*) AS n FROM ch_message WHERE channel_id = ?', sam.channelId)[0].n, 0, 'deleted after read and past the grace window');
     // A new watcher on the same vault starts at the cursor: nothing again, then only the new message.
     await alex.send('m8');
     const ac2 = new AbortController();
     const again = [];
     await sam.listen((b) => { again.push(...b.map(text)); ac2.abort(); }, { wait: 2, intervalMs: 10, signal: ac2.signal });
     assert.deepEqual(again, ['m8']);
-    if (mode === 'e2e') assert.ok(!rows('SELECT parts FROM ch_message WHERE channel_id = ?', sam.channelId).some((r) => r.parts.includes('m8')), 'still ciphertext on the relay');
+    // Ciphertext is random base64, so it can contain "m8" by chance: check that no stored part is plaintext instead.
+    if (mode === 'e2e') assert.ok(rows('SELECT parts FROM ch_message WHERE channel_id = ?', sam.channelId).every((r) => JSON.parse(r.parts).every((part) => part.kind === 'data' && part.data?.ciphertext)), 'still ciphertext on the relay');
   });
 }
 

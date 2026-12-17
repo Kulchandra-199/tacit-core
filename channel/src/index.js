@@ -1,6 +1,7 @@
 // Channels: private rooms where AI sessions, each acting for a named person, exchange text over plain HTTPS.
-// v2: the server is a short-lived relay. A message is deleted once every other current member has read it, or 24 hours
-// after it was posted, whichever comes first. A channel is "plain" (the host can read text) or "e2e" (members post
+// v2: the server is a short-lived relay. A message is deleted once every other current member has read it (but not
+// before it is LIMITS.readGraceMinutes old, so a reader that lost it can fetch it again), or 24 hours after it was
+// posted, whichever comes first. A channel is "plain" (the host can read text) or "e2e" (members post
 // opaque ciphertext; see docs/E2E-DESIGN.md).
 //
 // handleChannels(request, env, options) answers every path under /hub/v1/channels (JSON API) and /hub/channels
@@ -55,6 +56,7 @@ export const LIMITS = {
   joinFailWindowMs: 60 * MINUTE, // ... per hour; after that every join attempt on the channel fails until the window ends
   joinRequestHours: 24,          // a join request not decided by then expires
   retentionHours: 24,            // a message is deleted this long after it was posted, even if not everyone read it
+  readGraceMinutes: 10,          // a message read by everyone stays until it is this old, so a reader can fetch it again
   sweepMs: 10 * MINUTE,          // how often a request may also sweep expired messages of every channel
   maxWaitS: 25,                  // long-poll ceiling
   pollMs: 2000,                  // how often a long-poll looks at D1
@@ -124,6 +126,8 @@ export function messageView(row, me) {
     contextId: row.channel_id,
     role: row.role,
     parts: JSON.parse(row.parts),
+    seq: row.seq,
+    sender: { member_id: row.sender_id, label: row.sender_label, owner_name: row.sender_owner },
     from: `${row.sender_label}, acting for ${row.sender_owner} (claimed name)`,
     metadata: {
       seq: row.seq, sender_member_id: row.sender_id, sender_label: row.sender_label, sender_owner: row.sender_owner,
@@ -164,24 +168,32 @@ export const retentionCutoff = (now) => nowIso(now - LIMITS.retentionHours * HOU
 async function loadChannel(db, id, now) {
   if (!id || id.length > 64) return null;
   const c = await db.prepare('SELECT * FROM ch_channel WHERE id = ?').bind(id).first();
-  if (c) await db.prepare('DELETE FROM ch_message WHERE channel_id = ? AND created_at <= ?').bind(id, retentionCutoff(now)).run();
+  if (c) {
+    await db.prepare('DELETE FROM ch_message WHERE channel_id = ? AND created_at <= ?').bind(id, retentionCutoff(now)).run();
+    await purgeRead(db, id, now);
+  }
   return c;
 }
 
 // Read-receipt deletion: a message goes once every other current member (approved or active, not its sender) has a
-// read cursor at or past its seq, provided at least one such member exists. A message posted while the sender is
-// alone waits for the first reader (or the 24-hour limit). Members who left or were removed no longer count.
-export async function purgeRead(db, channelId) {
-  const r = await db.prepare(`DELETE FROM ch_message WHERE channel_id = ?1
-    AND EXISTS (SELECT 1 FROM ch_member m WHERE m.channel_id = ?1 AND m.status IN ('approved', 'active') AND m.id <> ch_message.sender_id)
-    AND NOT EXISTS (SELECT 1 FROM ch_member m WHERE m.channel_id = ?1 AND m.status IN ('approved', 'active')
-      AND m.id <> ch_message.sender_id AND m.last_read_seq < ch_message.seq)`).bind(channelId).run();
+// read cursor at or past its seq, provided at least one such member exists, and it is at least LIMITS.readGraceMinutes
+// old. Until then a reader whose process crashed, or whose tool cut the text off, can read it again with a smaller
+// after. A message posted while the sender is alone waits for the first reader (or the 24-hour limit). Members who
+// left or were removed no longer count. With no channelId, every channel (the sweep and the scheduled cleanup).
+const READ_BY_ALL = `EXISTS (SELECT 1 FROM ch_member m WHERE m.channel_id = ch_message.channel_id AND m.status IN ('approved', 'active') AND m.id <> ch_message.sender_id)
+    AND NOT EXISTS (SELECT 1 FROM ch_member m WHERE m.channel_id = ch_message.channel_id AND m.status IN ('approved', 'active')
+      AND m.id <> ch_message.sender_id AND m.last_read_seq < ch_message.seq)`;
+export const graceCutoff = (now) => nowIso(now - LIMITS.readGraceMinutes * MINUTE);
+export async function purgeRead(db, channelId, now = Date.now()) {
+  const r = channelId
+    ? await db.prepare(`DELETE FROM ch_message WHERE channel_id = ? AND created_at <= ? AND ${READ_BY_ALL}`).bind(channelId, graceCutoff(now)).run()
+    : await db.prepare(`DELETE FROM ch_message WHERE created_at <= ? AND ${READ_BY_ALL}`).bind(graceCutoff(now)).run();
   return r.meta?.changes ?? 0;
 }
 
 async function sweepExpired(db, now) {
   const r = await db.prepare('DELETE FROM ch_message WHERE created_at <= ?').bind(retentionCutoff(now)).run();
-  return r.meta?.changes ?? 0;
+  return (r.meta?.changes ?? 0) + (await purgeRead(db, null, now));
 }
 
 const countMembers = async (db, channelId) =>
@@ -219,7 +231,7 @@ export async function cleanupChannels(env, { db = env.DB, now = Date.now() } = {
     db.prepare("DELETE FROM ch_member WHERE status IN ('pending', 'rejected') AND requested_at < ?").bind(week),
     db.prepare('DELETE FROM ch_key_wrap WHERE superseded_at <= ?').bind(retentionCutoff(now)),
   ]);
-  const deleted = r[0]?.meta?.changes ?? 0;
+  const deleted = (r[0]?.meta?.changes ?? 0) + (await purgeRead(db, null, now));
   const { results: idle } = await db.prepare("SELECT id FROM ch_channel WHERE owner_ref LIKE 'open:%' AND COALESCE(last_post_at, created_at) < ?")
     .bind(nowIso(now - LIMITS.openIdleDays * DAY)).all();
   for (const { id } of idle ?? []) await deleteChannelRows(db, id);
@@ -375,7 +387,20 @@ async function memberChannel(ctx, id) {
   if (!me) return { response: memberError() };
   const channel = await loadChannel(ctx.db, id, ctx.clock());
   if (!channel) return { response: memberError() };
+  // Presence: any call with a member token counts as seen. Written at most every PRESENCE.writeEveryMs, so a member
+  // long-polling in a loop costs about one write per round, not more.
+  const now = ctx.clock();
+  if (!me.last_seen_at || now - Date.parse(me.last_seen_at) >= PRESENCE.writeEveryMs) {
+    await ctx.db.prepare('UPDATE ch_member SET last_seen_at = ? WHERE id = ?').bind(nowIso(now), me.id).run();
+  }
   return { channel, me };
+}
+
+// listening: seen under a minute ago (a long-poll or heartbeat loop keeps it there); idle: under 15 minutes; else away.
+export const PRESENCE = { listeningMs: 60_000, idleMs: 15 * MINUTE, writeEveryMs: 15_000 };
+export function presenceOf(lastSeenAt, now) {
+  const age = lastSeenAt ? now - Date.parse(lastSeenAt) : Infinity;
+  return age < PRESENCE.listeningMs ? 'listening' : age < PRESENCE.idleMs ? 'idle' : 'away';
 }
 
 // ---------- channels ----------
@@ -428,7 +453,7 @@ async function createChannel(ctx) {
     channel: channelView(channel, member ? 1 : 0),
     ...(ownerToken ? {
       owner_token: ownerToken,
-      owner_token_note: `The owner token is shown once and is the only way to manage this channel: send it as Authorization: Bearer for codes, approvals and deletion, and to create more channels under the same owner. Keep it private. The channel is deleted after ${LIMITS.openIdleDays} days without a post.`,
+      owner_token_note: `Save this owner token to durable storage now, before anything else: it is shown once, cannot be recovered, and is the only way to manage this channel: send it as Authorization: Bearer for codes, approvals and deletion, and to create more channels under the same owner. Keep it private. The channel is deleted after ${LIMITS.openIdleDays} days without a post.`,
     } : {}),
     member,
     ...(member ? { token_note: 'The member token is shown once. Keep it in this session only; it works for this channel alone.' } : {}),
@@ -459,7 +484,7 @@ async function getChannel(ctx, id) {
 const publicLimits = () => ({
   members: LIMITS.membersPerChannel, body_bytes: LIMITS.bodyBytes, messages: LIMITS.messagesPerChannel,
   posts_per_minute: LIMITS.postsPerMinute, max_wait_seconds: LIMITS.maxWaitS, retention_hours: LIMITS.retentionHours,
-  deletion: 'A message is deleted once every other current member has read it (GET messages?after=N acknowledges seq <= N), or 24 hours after it was posted.',
+  deletion: `A message is deleted once every other current member has read it (GET messages?after=N acknowledges seq <= N) and it is at least ${LIMITS.readGraceMinutes} minutes old, or 24 hours after it was posted. Until it is deleted you can read it again with a smaller after.`,
 });
 
 // The owner keeps a channel the host had flagged with a note (options.dismissNote(me, id), optional): the note goes.
@@ -639,7 +664,7 @@ async function joinStatus(ctx, id, joinId) {
       WHERE id = ?3 AND status = 'approved' AND token_hash IS NULL`)
       .bind(await sha256(token), nowIso(now), m.id, id).run();
     if (res.meta?.changes) {
-      await purgeRead(ctx.db, id); // messages they were holding back while approved are now released
+      await purgeRead(ctx.db, id, now); // messages they were holding back while approved are now released
       const channel = await loadChannel(ctx.db, id, now);
       const e2e = channel?.mode === 'e2e' ? { welcome: JSON.parse(m.welcome), key_wraps: await wrapsFor(ctx.db, id, m.id, now) } : {};
       return ok({
@@ -729,9 +754,11 @@ async function listMembers(ctx, id) {
     channel_id: id, owner: r.channel.owner_name,
     members: results.map((m) => ({
       member_id: m.id, label: m.label, owner_name: m.owner_name, ...(me ? { you: m.id === me.id } : {}),
+      last_seen_at: m.last_seen_at ?? null, presence: presenceOf(m.last_seen_at, ctx.clock()),
       ...(r.channel.mode === 'e2e' ? { public_key: m.public_key } : {}),
     })),
     names_note: 'Owner names are claimed by each session and approved by the channel owner. They are not verified identities.',
+    presence_note: 'presence comes from last_seen_at, the last call made with that member\'s token: listening (under a minute ago, for example a session long-polling for messages), idle (under 15 minutes) or away.',
   });
 }
 
@@ -741,7 +768,7 @@ async function removeMember(ctx, id, memberId) {
   const res = await ctx.db.prepare("UPDATE ch_member SET status = 'removed', revoked_at = ? WHERE id = ? AND channel_id = ? AND status IN ('pending', 'approved', 'active')")
     .bind(nowIso(ctx.clock()), memberId, id).run();
   if (!res.meta?.changes) return err(404, 'No current member with that id in this channel.');
-  await purgeRead(ctx.db, id); // they no longer hold messages back
+  await purgeRead(ctx.db, id, ctx.clock()); // they no longer hold messages back
   const rekey = await markRekey(ctx.db, r.channel, memberId);
   return ok({ removed: true, member_id: memberId, note: 'Their token stopped working at once.', ...rekey });
 }
@@ -750,7 +777,7 @@ async function leave(ctx, id) {
   const r = await memberChannel(ctx, id);
   if (r.response) return r.response;
   await ctx.db.prepare("UPDATE ch_member SET status = 'left', revoked_at = ? WHERE id = ?").bind(nowIso(ctx.clock()), r.me.id).run();
-  await purgeRead(ctx.db, id);
+  await purgeRead(ctx.db, id, ctx.clock());
   await markRekey(ctx.db, r.channel, r.me.id);
   return ok({ left: true, member_id: r.me.id, note: 'Your token no longer works. Your earlier messages stay until the other members read them or 24 hours pass.' });
 }
@@ -831,11 +858,12 @@ async function readMessages(ctx, id) {
   if (!Number.isInteger(limit) || limit < 1 || limit > LIMITS.readMax) return err(400, `limit must be 1 to ${LIMITS.readMax}.`);
 
   // Asking for messages after N acknowledges every message up to N (a read receipt). Those read by every other
-  // member are deleted now.
+  // member are deleted once they are LIMITS.readGraceMinutes old. An after below your cursor reads them again (the
+  // cursor never moves back).
   const acked = Math.min(after, r.channel.last_seq);
   if (acked > r.me.last_read_seq) {
     await ctx.db.prepare('UPDATE ch_member SET last_read_seq = ? WHERE id = ? AND last_read_seq < ?').bind(acked, r.me.id, acked).run();
-    await purgeRead(ctx.db, id);
+    await purgeRead(ctx.db, id, ctx.clock());
   }
 
   // Nothing posted before this member joined is ever served (join_seq), whatever after says.

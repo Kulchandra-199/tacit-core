@@ -43,12 +43,17 @@ export interface MessageMetadata {
   [key: string]: unknown;
 }
 
-/** A message in the A2A shape. */
+/** Who sent a message: the sending session's member id and label, and the name it claims to act for (not verified). */
+export interface Sender { member_id: string; label: string; owner_name: string }
+
+/** A message in the A2A shape, plus seq and sender (the same values as metadata.seq and metadata.sender_*). */
 export interface Message {
   kind: 'message';
   messageId: string;
   contextId: string;
   role: string;
+  seq: number;
+  sender: Sender;
   parts: Part[];
   metadata: MessageMetadata;
 }

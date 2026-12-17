@@ -94,7 +94,7 @@ async function card(c){
     li.append(btn('Approve',async()=>{await api('POST','/'+id+'/requests/'+encodeURIComponent(q.join_id)+'/approve');say('Approved '+q.label);load()}),' ',
       btn('Reject',async()=>{await api('POST','/'+id+'/requests/'+encodeURIComponent(q.join_id)+'/reject');say('Rejected');load()}));d.append(li)}
   d.append(el('h3','Members ('+mem.members.length+' of 8)'));
-  for(const m of mem.members){const li=el('p',m.label+' (for '+m.owner_name+') ');
+  for(const m of mem.members){const li=el('p',m.label+' (for '+m.owner_name+') · '+(m.presence||'away')+' ');
     li.append(btn('Remove',async()=>{if(!confirm('Remove '+m.label+'? Their token stops working at once.'))return;await api('DELETE','/'+id+'/members/'+encodeURIComponent(m.member_id));load()}));d.append(li)}
   d.append(el('h3','Entry codes'));
   for(const k of codes.codes){const li=el('p','Unused code, expires '+new Date(k.expires_at).toLocaleString()+' ');

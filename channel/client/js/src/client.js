@@ -312,7 +312,7 @@ export class Channel {
       }
     }
     const m = posted.message;
-    const view = { ...m, parts: plainParts, metadata: { ...m.metadata, ...(clientId ? { client_message_id: clientId } : {}) } };
+    const view = { ...m, ...senderFields(m.metadata), parts: plainParts, metadata: { ...m.metadata, ...(clientId ? { client_message_id: clientId } : {}) } };
     delete view.from;
     await this.vault.append(view);
     return view;
@@ -450,7 +450,7 @@ export class Channel {
   async _open(m) {
     if (!m || typeof m !== 'object') m = {};
     const meta = { ...m.metadata };
-    const base = { kind: 'message', messageId: m.messageId, contextId: m.contextId, role: m.role };
+    const base = { kind: 'message', messageId: m.messageId, contextId: m.contextId, role: m.role, ...senderFields(meta) };
     // In an e2e channel every message must be ciphertext: anything else came from the relay, not a member.
     if (!meta.e2e && this.mode === 'e2e') {
       return { ...base, parts: [], metadata: { ...meta, rejected: true, error: 'refused: not encrypted, but this channel is end-to-end encrypted' } };
@@ -486,6 +486,12 @@ export class Channel {
     await this.vault.save();
   }
 }
+
+// seq and the sender as fields of their own (the relay sends them too, from version 2.1), read from the metadata the
+// relay has always sent, so they are there with any relay version. The relay's from string is never kept.
+const senderFields = (meta = {}) => ({
+  seq: meta.seq, sender: { member_id: meta.sender_member_id, label: meta.sender_label, owner_name: meta.sender_owner },
+});
 
 // ---------- the channel owner ----------
 

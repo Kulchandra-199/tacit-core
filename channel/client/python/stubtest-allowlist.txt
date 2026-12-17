@@ -8,5 +8,6 @@ tacit_channel.Message
 tacit_channel.MessageMetadata
 tacit_channel.ParsedInvite
 tacit_channel.Part
+tacit_channel.Sender
 # Submodules have no stubs of their own; stubtest infers them from source. The public API is the package root.
 tacit_channel\.(crypto|vault|client)\..*

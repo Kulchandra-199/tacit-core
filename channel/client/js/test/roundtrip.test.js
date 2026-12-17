@@ -63,6 +63,10 @@ test('e2e: create, invite string, join, talk both ways; the server stores only c
   assert.equal(m.contextId, sam.channelId);
   assert.deepEqual(m.parts, sent.parts);
   assert.equal(m.metadata.sender_owner, 'Alex');
+  assert.deepEqual(m.sender, { member_id: m.metadata.sender_member_id, label: m.metadata.sender_label, owner_name: 'Alex' });
+  assert.equal(m.seq, m.metadata.seq);
+  assert.equal(sent.seq, m.seq, 'the sent view has them too');
+  assert.equal(m.from, undefined, 'the relay\'s from string is not kept');
   assert.equal(m.metadata.e2e, true);
   assert.equal(m.metadata.untrusted, true);
   assert.equal(m.metadata.client_message_id, sent.metadata.client_message_id);
@@ -73,7 +77,10 @@ test('e2e: create, invite string, join, talk both ways; the server stores only c
   assert.equal(back[0].metadata.reply_to, m.messageId);
 
   await sam.ack(); await alex.ack();
-  assert.equal(rows('SELECT count(*) AS n FROM ch_message WHERE channel_id = ?', sam.channelId)[0].n, 0, 'read by everyone, so deleted');
+  assert.equal(rows('SELECT count(*) AS n FROM ch_message WHERE channel_id = ?', sam.channelId)[0].n, 2, 'read by everyone, kept for the 10-minute grace window');
+  db.db.prepare('UPDATE ch_message SET created_at = ? WHERE channel_id = ?').run(new Date(Date.now() - 11 * 60_000).toISOString(), sam.channelId);
+  await alex.ack();
+  assert.equal(rows('SELECT count(*) AS n FROM ch_message WHERE channel_id = ?', sam.channelId)[0].n, 0, 'deleted once read and past the grace window');
 
   // History lives in the vault, encrypted at rest.
   const h = await sam.history();

@@ -1,5 +1,8 @@
 # Publishing tacit-channel
 
+Publishing runs only from the public repository, github.com/Kulchandra-199/tacit-core. The private tacitme repo keeps
+this copy of `channel/` in sync but has no publish workflow.
+
 Status: **not published.** Both packages are ready to build, and the release workflow
 (`.github/workflows/publish-channel-client.yml`) is switched off until the owner has registry accounts. Nothing in
 this repository holds a registry token.
