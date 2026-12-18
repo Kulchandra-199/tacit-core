@@ -121,6 +121,12 @@ export interface JoinOptions {
   onPending?: (status: { status: string; [key: string]: unknown }) => void;
   /** Clock in ms, for tests. Default Date.now. */
   now?: () => number;
+  /**
+   * The handshake's hello, posted right after joining, for example "Design agent for Alex is here and reading."
+   * join always does a first read; until a member has read and posted, the owner sees it as "joined, not reading" or
+   * "reading", not connected. Best effort: a failure here does not undo the join.
+   */
+  hello?: string;
 }
 
 /** One member's session in one channel. */

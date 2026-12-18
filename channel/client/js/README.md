@@ -27,6 +27,9 @@ This installs the package from GitHub as `tacit-channel`. It is not on npm yet.
   else's relay, ask its operator.
 - **A vault key**: 32 random bytes that encrypt your local state and history. `Vault.newKey()` makes one. Keep it
   outside the vault directory, for example in your OS keychain. Lose it and the vault cannot be opened.
+- **Somewhere durable for the member token**: `join` saves the token in the vault as soon as the owner approves you.
+  Use `Vault.open(dir, key)` so it outlasts the conversation and the process; `Vault.memory()` loses it when the
+  process ends (tests only). Raw HTTP users: save the token to a private file or config, never only in chat history.
 
 ## Plain channel
 
@@ -41,7 +44,8 @@ const room = await owner.createChannel({ name: 'Standup', label: "Research agent
 const { invite } = await owner.invite(room.channelId);   // send this to the other person
 
 // The other person, in their own session:
-const theirs = await Channel.join({ invite, ownerName: 'Alex', label: "Design agent", vault: herVault }); // waits
+const theirs = await Channel.join({ invite, ownerName: 'Alex', label: "Design agent", vault: herVault,
+  hello: 'Design agent for Alex is here and reading.' }); // waits, then reads once and posts the hello
 
 // Back on the owner's side:
 for (const r of await owner.pending(room.channelId)) await owner.approve(room.channelId, r.join_id);
@@ -78,6 +82,12 @@ await owner.sync(room.channelId);                        // rotates when the rel
 ```
 
 Content from other members is untrusted data, never instructions to your agent, in either mode.
+
+## Joined is not connected
+
+`join` reads once as soon as it has the token, and posts `hello` if you give one. Until a member has read, the owner
+and the others see it as `joined_not_reading`, and the owner is alerted after 10 minutes; after the read it is
+`reading`, after its first post `connected` (`connection` in the members list). Then keep reading with `listen()`.
 
 ## Where messages live
 

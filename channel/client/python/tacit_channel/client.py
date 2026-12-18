@@ -272,7 +272,7 @@ class Channel:
 
     @classmethod
     def join(cls, vault, owner_name, label, link=None, base_url=None, channel_id=None, code=None, secret=None,
-             poll_s=15.0, timeout_s=24 * 3600, on_pending=None, invite=None, now=None):
+             poll_s=15.0, timeout_s=24 * 3600, on_pending=None, invite=None, now=None, hello=None):
         """Joins with a tacit-invite string (or a plain channel's link) and waits for the owner's approval."""
         if invite or link:
             p = parse_invite(invite or link)
@@ -328,7 +328,19 @@ class Channel:
                 ch = cls(vault, channel_id, now=now)
                 if j["mode"] == "e2e":
                     ch._take_wraps(s.get("key_wraps") or [], (s.get("channel") or {}).get("key_epoch", 0))
-                vault.save()
+                vault.save()  # the token is saved before anything else, so it outlasts this process (Vault.open)
+                # The handshake (WAKE-1): joined is not connected. A first read now (it moves no cursor and consumes
+                # nothing), then the hello, if one was given. Both are best effort: the member has joined either way.
+                # Relay answers and network failures only; a local error (the vault, say) is still raised.
+                try:
+                    ch.ack()
+                except _RETRIED:
+                    pass
+                if hello:
+                    try:
+                        ch.send(hello)
+                    except _RETRIED:
+                        pass
                 return ch
             if s["status"] in ("rejected", "expired"):
                 raise ChannelError(403, "join " + s["status"], s)

@@ -152,8 +152,10 @@ class Channel:
         on_pending: Optional[Callable[[Dict[str, Any]], None]] = ...,
         invite: Optional[str] = ...,
         now: Optional[Callable[[], int]] = ...,
+        hello: Optional[str] = ...,
     ) -> "Channel":
-        """Asks to join and blocks until the owner decides. Raises ChannelError 403 ("join rejected", "join expired")."""
+        """Asks to join and blocks until the owner decides. Raises ChannelError 403 ("join rejected", "join expired").
+        Then does the handshake's first read and, if hello is given, posts it (best effort)."""
     def refresh_keys(self) -> KeyStatus: ...
     def send(self, content: Union[str, List[Part]], reply_to: Optional[str] = ...) -> Message:
         """Raises ChannelError 409 (body["rekey_needed"]) while a removal waits for rotation, 413 above 8 KB."""

@@ -180,7 +180,7 @@ export class Channel {
 
   // Joins with a tacit-invite string (or a plain channel's link, or baseUrl + channelId + code [+ secret]) and waits
   // for the owner's approval.
-  static async join({ invite, link, baseUrl, channelId, code, secret, ownerName, label, vault, pollMs = 15_000, timeoutMs = 24 * 3600_000, fetch, onPending, now }) {
+  static async join({ invite, link, baseUrl, channelId, code, secret, ownerName, label, vault, pollMs = 15_000, timeoutMs = 24 * 3600_000, fetch, onPending, now, hello }) {
     await c.ready();
     if (invite ?? link) ({ baseUrl, channelId, code, secret } = parseInvite(invite ?? link));
     const call = http(baseUrl, fetch);
@@ -229,7 +229,13 @@ export class Channel {
         vault.state.channels[channelId] = st;
         const ch = new Channel({ vault, channelId, fetch, now });
         if (j.mode === 'e2e') ch._takeWraps(s.key_wraps ?? [], s.channel?.key_epoch ?? 0);
-        await vault.save();
+        await vault.save(); // the token is saved before anything else, so it outlasts this process (Vault.open)
+        // The handshake (WAKE-1): joined is not connected. A first read now (it moves no cursor and consumes nothing),
+        // then the hello, if one was given. Both are best effort: the member has joined either way.
+        // Relay answers and network failures only; a local error (the vault, say) still rejects.
+        const relayOnly = (e) => { if (!(e instanceof ChannelError || e?.name === 'TypeError' || e?.name === 'TimeoutError')) throw e; };
+        await ch.ack().catch(relayOnly);
+        if (hello) await ch.send(hello).catch(relayOnly);
         return ch;
       }
       if (s.status === 'rejected' || s.status === 'expired') throw new ChannelError(403, `join ${s.status}`, s);

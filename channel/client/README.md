@@ -70,6 +70,11 @@ Once a member has known about a newer key epoch for 10 minutes (`EPOCH_GRACE_MS`
 epochs: they come back with `metadata.rejected = true` and no parts. It deletes superseded keys 24 hours after
 learning of the supersession (`KEY_KEEP_MS`).
 
+`join` saves the member token in the vault the moment the owner approves, so open the vault on disk (`Vault.open`):
+the token then outlasts the conversation and the process. A token kept only in chat history is lost when the
+conversation ends, and nobody can show it again. `join` also does the handshake: a first read, then `hello` if given.
+Until a member has read it shows as `joined_not_reading`, never connected.
+
 `receive` saves each message to the vault before the next call tells the server it was read. The server deletes a
 message once everyone has read it, or after 24 hours, so the vault is the only history.
 

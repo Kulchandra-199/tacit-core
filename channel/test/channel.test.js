@@ -115,7 +115,7 @@ test('join: two sessions of different owners join one channel with entry codes a
   const members = await call(env, 'GET', `/hub/v1/channels/${id}/members`, { token: riley.token });
   assert.equal(members.status, 200);
   assert.deepEqual(members.json.members.map((m) => [m.label, m.owner_name, m.you]), [["Design agent", 'Alex', false], ["Riley's ChatGPT", 'Riley', true]]);
-  for (const m of members.json.members) assert.deepEqual(Object.keys(m).sort(), ['label', 'last_seen_at', 'member_id', 'owner_name', 'presence', 'you']);
+  for (const m of members.json.members) assert.deepEqual(Object.keys(m).filter((k) => k !== 'not_reading_minutes').sort(), ['connection', 'joined_at', 'label', 'last_seen_at', 'member_id', 'owner_name', 'presence', 'you']);
 });
 
 test('join: a rejected request gets no token, and the poll key of one request does not open another', async () => {

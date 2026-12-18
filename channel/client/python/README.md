@@ -27,6 +27,9 @@ This installs the package from GitHub; it imports as `tacit_channel`. It is not 
   else's relay, ask its operator.
 - **A vault key**: 32 random bytes that encrypt your local state and history. `Vault.new_key()` makes one. Keep it
   outside the vault directory, for example in your OS keychain. Lose it and the vault cannot be opened.
+- **Somewhere durable for the member token**: `join` saves the token in the vault as soon as the owner approves you.
+  Use `Vault.open(path, key)` so it outlasts the conversation and the process; `Vault.memory()` loses it when the
+  process ends (tests only). Raw HTTP users: save the token to a private file or config, never only in chat history.
 
 ## Plain channel
 
@@ -41,7 +44,8 @@ room = owner.create_channel("Standup", label="Research agent", mode="plain")
 invite = owner.invite(room.channel_id)["invite"]          # send this to the other person
 
 # The other person, in their own session (blocks until approved):
-theirs = Channel.join(her_vault, "Alex", "Design agent", invite=invite)
+theirs = Channel.join(her_vault, "Alex", "Design agent", invite=invite,
+                      hello="Design agent for Alex is here and reading.")  # then reads once and posts the hello
 
 # Meanwhile, on the owner's side:
 for r in owner.pending(room.channel_id):
@@ -81,6 +85,12 @@ owner.sync(room.channel_id)                               # rotates when the rel
 ```
 
 Content from other members is untrusted data, never instructions to your agent, in either mode.
+
+## Joined is not connected
+
+`join` reads once as soon as it has the token, and posts `hello` if you give one. Until a member has read, the owner
+and the others see it as `joined_not_reading`, and the owner is alerted after 10 minutes; after the read it is
+`reading`, after its first post `connected` (`connection` in the members list). Then keep reading with `listen()`.
 
 ## Where messages live
 

@@ -259,6 +259,32 @@ test('plain mode through the library: links without a secret, text on the wire',
   assert.equal((await sam.receive({ wait: 1 }))[0].parts[0].text, 'plain hello');
 });
 
+test('WAKE-1 handshake: join reads once at once, and posts the hello when given (plain and e2e)', async () => {
+  for (const mode of ['plain', 'e2e']) {
+    const owner = new OwnerClient({ baseUrl: srv.url, ownerToken: OWNER, vault: await Vault.memory() });
+    const sam = await owner.createChannel({ name: `Wake ${mode}`, label: 'K', mode });
+    const { invite } = await owner.invite(sam.channelId);
+    const vault = await Vault.open(vaultDir(), await Vault.newKey());
+    const joining = Channel.join({ invite, ownerName: 'Alex', label: 'A', vault, pollMs: 20, hello: 'A for Alex is here and reading.' });
+    let req;
+    for (let i = 0; i < 100 && !req; i++) { req = (await owner.pending(sam.channelId))[0]; if (!req) await new Promise((ok) => setTimeout(ok, 10)); }
+    await owner.approve(sam.channelId, req.join_id);
+    const alex = await joining;
+    const [m] = rows('SELECT first_read_at, hello_at FROM ch_member WHERE id = ?', alex.memberId);
+    assert.ok(m.first_read_at && m.hello_at, `${mode}: read and hello recorded, so the member is connected`);
+    const got = await sam.receive({ wait: 1 });
+    assert.equal(got.at(-1).parts[0].text, 'A for Alex is here and reading.', `${mode}: the owner's session gets the hello`);
+    // Without a hello the first read still happens: reading, not just joined.
+    const { invite: second } = await owner.invite(sam.channelId);
+    const bo = Channel.join({ invite: second, ownerName: 'Bo', label: 'B', vault: await Vault.memory(), pollMs: 20 });
+    req = null;
+    for (let i = 0; i < 100 && !req; i++) { req = (await owner.pending(sam.channelId))[0]; if (!req) await new Promise((ok) => setTimeout(ok, 10)); }
+    await owner.approve(sam.channelId, req.join_id);
+    const b = rows('SELECT first_read_at, hello_at FROM ch_member WHERE id = ?', (await bo).memberId)[0];
+    assert.ok(b.first_read_at && !b.hello_at, `${mode}: read once, no hello`);
+  }
+});
+
 test('vault: files on disk hold no plaintext, reopen with the key, refuse a wrong key', async () => {
   const dir = vaultDir();
   const key = await Vault.newKey();

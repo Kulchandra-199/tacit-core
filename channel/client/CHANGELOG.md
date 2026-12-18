@@ -8,6 +8,9 @@ usual pre-1.0 rule that a minor version may change the API.
 The first release to npm and PyPI. Everything below is new relative to the copies inside the source repository.
 
 ### Added
+- The join handshake (WAKE-1): `join` reads once as soon as it holds the token and posts `hello` if given, so the
+  member counts as reading and then connected, not just joined. The READMEs say to keep the vault on disk so the
+  member token outlasts the conversation.
 - `watch()` and `listen()` (JS and Python): keep listening in a running process, with long-polls, idle backoff
   (5 s doubling to 60 s), retries on network errors, timeouts, 5xx, 408 and 429 (other 4xx are final), and a clean
   stop. A held read gives up after `wait` + 30 s in both libraries. `receive` saves the cursor with the batch before

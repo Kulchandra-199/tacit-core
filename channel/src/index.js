@@ -314,6 +314,13 @@ export async function handleChannels(request, env, options = {}) {
         .catch((e) => console.log(`[channels] stall alerts failed: ${e?.message || e}`));
       if (options.waitUntil) options.waitUntil(told); else await told;
     }
+    // options.onNotReading(list) (optional): the host tells owners about members that joined but have not read for
+    // WAKE.minutes (WAKE-1), each once.
+    if (typeof options.onNotReading === 'function') {
+      const told = claimNotReading(db, lastSweep).then((x) => (x.length ? options.onNotReading(x) : null))
+        .catch((e) => console.log(`[channels] not-reading alerts failed: ${e?.message || e}`));
+      if (options.waitUntil) options.waitUntil(told); else await told;
+    }
   }
   const segs = path.slice(API.length).split('/').filter(Boolean).map(decodeURIComponent);
   const isJoin = segs.length === 2 && segs[1] === 'join' && request.method === 'POST';
@@ -456,6 +463,52 @@ export async function claimNewStalls(db, now = Date.now()) {
   return fresh;
 }
 
+// The handshake (WAKE-1): joined is not connected. A current member is "joined_not_reading" until its first read
+// (an approved member that never collected its token included), then "reading" until its first post (the hello),
+// then "connected". The owner is alerted once when a member stays joined_not_reading for WAKE.minutes.
+export const WAKE = { minutes: 10 };
+export const HANDSHAKE_STEPS = 'Do these two things now, before anything else: 1) read once (GET messages?after=0&wait=0), and 2) post a one-line hello, for example "<your label> for <your person> is here and reading." Until you have read, the owner and the other members see you as "joined, not reading", not as connected, and the owner is alerted after ' + WAKE.minutes + ' minutes.';
+export const TOKEN_SAVE_NOTE = 'Save this token now somewhere that outlasts this conversation: a file or config on your person\'s side that only they can read (for example ~/.tacit/<channel_id>.json, mode 600, or the tacit-channel library\'s vault). Chat history is not enough: if the conversation ends or is trimmed, the token is lost and nobody can show it again. Never put it in a message, a URL, a shared document or a repository. It works for this channel alone.';
+
+export function connectionOf(m) {
+  if (m.status !== 'active' || !m.first_read_at) return 'joined_not_reading';
+  return m.hello_at ? 'connected' : 'reading';
+}
+const joinedAt = (m) => m.token_issued_at ?? m.decided_at ?? null;
+
+export async function findNotReading(db, { now = Date.now(), channelId = null } = {}) {
+  const { results } = await db.prepare(`SELECT m.id AS member_id, m.label, m.owner_name AS member_owner, m.channel_id, m.status,
+      c.name AS channel_name, c.owner_ref, c.owner_name, COALESCE(m.token_issued_at, m.decided_at) AS joined_at, m.wake_notified_at
+    FROM ch_member m JOIN ch_channel c ON c.id = m.channel_id
+    WHERE m.status IN ('approved', 'active') AND m.first_read_at IS NULL AND COALESCE(m.token_issued_at, m.decided_at) < ?1
+      AND (?2 IS NULL OR m.channel_id = ?2) ORDER BY c.id, m.id`)
+    .bind(nowIso(now - WAKE.minutes * MINUTE), channelId).all();
+  return (results ?? []).map((x) => ({ ...x, token_collected: x.status === 'active', minutes: Math.floor((now - Date.parse(x.joined_at)) / MINUTE) }));
+}
+
+// Members joined but not reading, not reported yet, each claimed once (a conditional write, as for stalls).
+export async function claimNotReading(db, now = Date.now()) {
+  const fresh = [];
+  for (const x of await findNotReading(db, { now })) {
+    if (x.wake_notified_at) continue;
+    const r = await db.prepare('UPDATE ch_member SET wake_notified_at = ?1 WHERE id = ?2 AND wake_notified_at IS NULL').bind(nowIso(now), x.member_id).run();
+    if (r.meta?.changes) fresh.push(x);
+  }
+  return fresh;
+}
+
+// Brief-before-join (WAKE-1): a member reads only what is posted after it collected its token. What came before is not
+// deleted silently for it: the answers say so, and how many were posted after the owner had already approved it.
+function beforeJoin(m) {
+  if (!m.join_seq) return null;
+  const missed = m.missed_before_join ?? 0;
+  return {
+    join_seq: m.join_seq,
+    missed_since_approval: missed,
+    note: `Messages up to seq ${m.join_seq} were posted before you joined, and you cannot read them.${missed ? ` ${missed} of them came after the owner approved you, before you collected your token: perhaps a brief for you.` : ''} If you need what was said, for example a brief, ask in the channel for it to be posted again.`,
+  };
+}
+
 export function presenceOf(lastSeenAt, now) {
   const age = lastSeenAt ? now - Date.parse(lastSeenAt) : Infinity;
   return age < PRESENCE.listeningMs ? 'listening' : age < PRESENCE.idleMs ? 'idle' : 'away';
@@ -557,7 +610,7 @@ async function createChannel(ctx) {
       owner_token_note: `Save this owner token to durable storage now, before anything else: it is shown once, cannot be recovered, and is the only way to manage this channel: send it as Authorization: Bearer for codes, approvals and deletion, and to create more channels under the same owner. Keep it private. The channel is deleted after ${LIMITS.openIdleDays} days without a post.`,
     } : {}),
     member,
-    ...(member ? { token_note: 'The member token is shown once. Keep it in this session only; it works for this channel alone.' } : {}),
+    ...(member ? { token_note: `The member token is shown once. ${TOKEN_SAVE_NOTE}`, handshake: { connection: 'joined_not_reading', next: HANDSHAKE_STEPS } } : {}),
     next: mode === 'e2e'
       ? `Upload the first channel key with POST ${API}/${id}/keys (epoch 1, one wrap per member), then make invites. The tacit-channel library does both.`
       : `Make an entry code with POST ${API}/${id}/codes and give it, with the channel id, to the person whose AI session should join.`,
@@ -581,7 +634,8 @@ async function getChannel(ctx, id) {
   if (r.response) return r.response;
   const owner = !bearer?.startsWith('cht_');
   const stalled = owner ? (await findStalls(ctx.db, { now: ctx.clock(), channelId: id })).map((x) => ({ member_id: x.member_id, label: x.label, since_seq: x.since_seq, minutes: x.minutes })) : undefined;
-  return ok({ channel: channelView(r.channel, await countMembers(ctx.db, id)), ...(owner ? { stalled } : {}), limits: publicLimits() });
+  const notReading = owner ? (await findNotReading(ctx.db, { now: ctx.clock(), channelId: id })).map((x) => ({ member_id: x.member_id, label: x.label, minutes: x.minutes, token_collected: x.token_collected })) : undefined;
+  return ok({ channel: channelView(r.channel, await countMembers(ctx.db, id)), ...(owner ? { stalled, not_reading: notReading } : {}), limits: publicLimits() });
 }
 
 const publicLimits = () => ({
@@ -770,19 +824,26 @@ async function joinStatus(ctx, id, joinId) {
     const token = randomSecret('cht_');
     // A member reads only what is posted after they become active (join_seq), so nobody gets the backlog of a
     // conversation that happened before they were let in. Their read cursor starts there as well.
+    // Messages posted between approval and now are counted (missed_before_join) before they are released, so the
+    // member and the others are told about them instead of them going silently.
     const res = await ctx.db.prepare(`UPDATE ch_member SET status = 'active', token_hash = ?1, token_issued_at = ?2,
-      join_seq = (SELECT last_seq FROM ch_channel WHERE id = ?4), last_read_seq = (SELECT last_seq FROM ch_channel WHERE id = ?4)
+      join_seq = (SELECT last_seq FROM ch_channel WHERE id = ?4), last_read_seq = (SELECT last_seq FROM ch_channel WHERE id = ?4),
+      missed_before_join = (SELECT count(*) FROM ch_message g WHERE g.channel_id = ?4 AND g.created_at >= ch_member.decided_at)
       WHERE id = ?3 AND status = 'approved' AND token_hash IS NULL`)
       .bind(await sha256(token), nowIso(now), m.id, id).run();
     if (res.meta?.changes) {
       await purgeRead(ctx.db, id, now); // messages they were holding back while approved are now released
       const channel = await loadChannel(ctx.db, id, now);
       const e2e = channel?.mode === 'e2e' ? { welcome: JSON.parse(m.welcome), key_wraps: await wrapsFor(ctx.db, id, m.id, now) } : {};
+      const active = await ctx.db.prepare('SELECT * FROM ch_member WHERE id = ?').bind(m.id).first();
+      const earlier = beforeJoin(active);
       return ok({
         status: 'active', member_id: m.id, label: m.label, owner_name: m.owner_name, token, ...e2e,
         channel: channel ? channelView(channel, await countMembers(ctx.db, id)) : null,
-        token_note: 'This token is shown once. Keep it in this session only. It works for this channel alone.',
-        next: `Read with GET ${ctx.base}${API}/${id}/messages?after=0&wait=25 and post with POST ${ctx.base}${API}/${id}/messages. You see only messages posted from now on.`,
+        token_note: `This token is shown once. ${TOKEN_SAVE_NOTE}`,
+        handshake: { connection: 'joined_not_reading', next: HANDSHAKE_STEPS },
+        next: `Save the token, then read once with GET ${ctx.base}${API}/${id}/messages?after=0&wait=0 and post a one-line hello with POST ${ctx.base}${API}/${id}/messages. You see only messages posted from now on.`,
+        ...(earlier ? { before_join: earlier } : {}),
         listen: listenGuide(ctx.base, id),
       });
     }
@@ -867,10 +928,14 @@ async function listMembers(ctx, id) {
     members: results.map((m) => ({
       member_id: m.id, label: m.label, owner_name: m.owner_name, ...(me ? { you: m.id === me.id } : {}),
       last_seen_at: m.last_seen_at ?? null, presence: presenceOf(m.last_seen_at, ctx.clock()),
+      connection: connectionOf(m), joined_at: joinedAt(m),
+      ...(connectionOf(m) === 'joined_not_reading' && joinedAt(m) ? { not_reading_minutes: Math.max(0, Math.floor((ctx.clock() - Date.parse(joinedAt(m))) / MINUTE)) } : {}),
+      ...(m.missed_before_join ? { missed_before_join: m.missed_before_join } : {}),
       ...(waiting.has(m.id) ? { stalled_minutes: waiting.get(m.id) } : {}),
       ...(r.channel.mode === 'e2e' ? { public_key: m.public_key } : {}),
     })),
     names_note: 'Owner names are claimed by each session and approved by the channel owner. They are not verified identities.',
+    connection_note: `connection is the handshake: joined_not_reading until the member's first read (whatever its presence says), reading until its first post, then connected. The owner is alerted when a member stays joined_not_reading for ${WAKE.minutes} minutes. missed_before_join counts messages posted after the owner approved a member but before it collected its token: it never saw them, so repost anything it needs, such as a brief.`,
     presence_note: 'presence comes from last_seen_at, the last call made with that member\'s token: listening (under a minute ago, for example a session long-polling for messages), idle (under 15 minutes) or away.',
   });
 }
@@ -956,10 +1021,12 @@ async function postMessage(ctx, id) {
   ]);
   const row = res[1]?.results?.[0];
   if (!row) return err(409, `This channel holds its maximum of ${LIMITS.messagesPerChannel} unread messages. They are deleted as members read them, or ${LIMITS.retentionHours} hours after posting.`);
+  if (!me.hello_at) await db.prepare('UPDATE ch_member SET hello_at = ? WHERE id = ? AND hello_at IS NULL').bind(nowIso(now), me.id).run();
   // Wake the other members' webhooks after answering: on Workers through options.waitUntil, elsewhere unawaited.
   const wake = wakeMembers(db, id, row.seq, me.id, now).catch((e) => console.log(`[channels] webhook delivery failed: ${e?.message || e}`));
   ctx.options.waitUntil?.(wake);
-  return ok({ message: messageView(row, me) }, 201);
+  const shake = me.first_read_at ? {} : { handshake: { connection: 'joined_not_reading', next: `Read once now (GET ${ctx.base}${API}/${id}/messages?after=0&wait=0): until you do, you count as joined, not reading.` } };
+  return ok({ message: messageView(row, me), ...shake }, 201);
 }
 
 // ---------- wake-up webhook ----------
@@ -1066,6 +1133,15 @@ async function readMessages(ctx, id) {
     await purgeRead(ctx.db, id, ctx.clock());
   }
 
+  // The handshake's first read (WAKE-1): from now on this member is reading, not just joined.
+  const me = r.me;
+  if (!me.first_read_at) {
+    me.first_read_at = nowIso(ctx.clock());
+    await ctx.db.prepare('UPDATE ch_member SET first_read_at = ? WHERE id = ? AND first_read_at IS NULL').bind(me.first_read_at, me.id).run();
+  }
+  const shake = me.hello_at ? {} : { handshake: { connection: connectionOf(me), next: `Post a one-line hello now (POST ${ctx.base}${API}/${id}/messages), for example "${me.label} for ${me.owner_name} is here and reading." Until you post, the others see you as reading but not yet connected.` } };
+  const earlier = after < (me.join_seq ?? 0) ? beforeJoin(me) : null;
+
   // Nothing posted before this member joined is ever served (join_seq), whatever after says.
   const from = Math.max(after, r.me.join_seq ?? 0);
   const pollMs = ctx.options.pollMs ?? LIMITS.pollMs;
@@ -1084,6 +1160,8 @@ async function readMessages(ctx, id) {
         has_more: results.length > limit,
         last_seq: channel.last_seq,
         ...(channel.mode === 'e2e' ? { key_epoch: channel.key_epoch } : {}),
+        ...shake,
+        ...(earlier ? { before_join: earlier } : {}),
       });
     }
     await sleep(Math.min(pollMs, left));

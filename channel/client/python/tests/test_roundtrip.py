@@ -220,6 +220,31 @@ class RoundTrip(unittest.TestCase):
         self.assertIn("plain hello", SRV.query("SELECT parts FROM ch_message WHERE channel_id = ?", sam.channel_id)[0][0])
         self.assertEqual(sam.receive(wait=1)[0]["parts"][0]["text"], "plain hello")
 
+    def test_wake_handshake_first_read_and_hello(self):
+        for mode in ("plain", "e2e"):
+            owner = self.owner()
+            sam = owner.create_channel("Py wake " + mode, label="K", mode=mode)
+            invite = owner.invite(sam.channel_id)["invite"]
+            box = {}
+            t = threading.Thread(target=lambda: box.update(ch=Channel.join(Vault.memory(), "Alex", "A", invite=invite, poll_s=0.05,
+                                                                          hello="A for Alex is here and reading.")))
+            t.start()
+            req = None
+            for _ in range(200):
+                reqs = owner.pending(sam.channel_id)
+                if reqs:
+                    req = reqs[0]
+                    break
+                time.sleep(0.01)
+            owner.approve(sam.channel_id, req["join_id"])
+            t.join(10)
+            first_read, hello = SRV.query("SELECT first_read_at, hello_at FROM ch_member WHERE id = ?", box["ch"].member_id)[0]
+            self.assertTrue(first_read and hello, mode + ": read and hello recorded, so the member is connected")
+            self.assertEqual(sam.receive(wait=1)[-1]["parts"][0]["text"], "A for Alex is here and reading.")
+            bo = bring(owner, sam.channel_id, "Bo", Vault.memory(), expect_verified=True if mode == "e2e" else None)
+            first_read, hello = SRV.query("SELECT first_read_at, hello_at FROM ch_member WHERE id = ?", bo.member_id)[0]
+            self.assertTrue(first_read and not hello, mode + ": read once, no hello")
+
     # ---------- regressions for the security review's blockers (issue #44) ----------
 
     def test_b1_joiner_gets_fresh_key_and_no_backlog(self):
