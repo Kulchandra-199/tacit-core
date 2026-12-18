@@ -90,7 +90,7 @@ export class Vault {
   /** An in-memory vault, gone when the process exits. */
   static memory(key?: Uint8Array): Promise<Vault>;
   /** Decrypted state. Holds secrets: never log or send it. */
-  state: { v: 1; channels: Record<string, unknown>; owned: Record<string, unknown> };
+  state: { v: 1; channels: Record<string, unknown>; owned: Record<string, unknown>; links?: Record<string, unknown> };
   save(): Promise<void>;
   append(entry: Message | Record<string, unknown>): Promise<void>;
   /** Every saved message, oldest first (in the order this vault saw them); optionally only one channel's. */
@@ -205,7 +205,17 @@ export interface Invite {
 
 /** The channel owner's client: creates channels, invites, approves, removes, rotates keys. */
 export class OwnerClient {
+  /** With an empty ownerToken, the vault's credential from OwnerClient.link for this baseUrl is used, if any. */
   constructor(opts: { baseUrl: string; ownerToken: string; vault: Vault; fetch?: FetchLike });
+  /**
+   * Links the vault to the person's account on a host that offers it (tacitme). onCode gets the URL for the person to
+   * open signed in and approve; resolves once approved, with the credential kept in the vault (never returned).
+   * Rejects with ChannelError 410 when the code expires or is declined.
+   */
+  static link(opts: {
+    baseUrl: string; vault: Vault; label?: string; fetch?: FetchLike; pollMs?: number;
+    onCode?: (code: { userCode: string; verificationUrl: string; expiresIn: number }) => void | Promise<void>;
+  }): Promise<{ expiresAt: string }>;
   readonly baseUrl: string;
   /** With a label, the owner's own session joins at once and a Channel is returned. Default mode "e2e". */
   createChannel(opts: { name: string; topic?: string; label: string; mode?: ChannelMode }): Promise<Channel>;

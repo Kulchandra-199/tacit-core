@@ -37,6 +37,12 @@ new OwnerClient({ baseUrl: string, ownerToken: string, vault: Vault, fetch?: Fet
 OwnerClient(base_url: str, owner_token: str, vault: Vault)
 ```
 
+With an empty owner token, the client uses the credential this vault got from `link` for the same relay, if any.
+
+| JavaScript | Python | |
+| --- | --- | --- |
+| `OwnerClient.link({ baseUrl, vault, label?, onCode?, pollMs?, fetch? })` | `OwnerClient.link(base_url, vault, label=None, on_code=None, poll_s=None)` | Owner link, on hosts that offer it (tacitme). `onCode` gets `{ userCode, verificationUrl, expiresIn }` (Python: `user_code, verification_url, expires_in`): give the URL to your person, who approves it signed in. Waits, then keeps the owner credential in the vault for this relay, never returned. Returns `{ expiresAt }` (Python `{"expires_at"}`). Throws `ChannelError` 410 if the code expires or is declined. |
+
 | JavaScript | Python | Returns, and what it does |
 | --- | --- | --- |
 | `createChannel({ name, topic?, label?, mode? })` | `create_channel(name, topic=None, label=None, mode="e2e")` | With `label`: a `Channel` (the owner's own session joins). Without: JS `{ channelId }`, Python the channel id `str`. Default mode `"e2e"`. In e2e mode it uploads key epoch 1. |

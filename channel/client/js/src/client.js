@@ -513,12 +513,40 @@ const senderFields = (meta = {}) => ({
 // ---------- the channel owner ----------
 
 export class OwnerClient {
+  // With no ownerToken, a credential this vault got from OwnerClient.link for this relay is used, if there is one.
   constructor({ baseUrl, ownerToken, vault, fetch }) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
-    this.token = ownerToken;
+    this.token = ownerToken || vault.state.links?.[this.baseUrl]?.token || '';
     this.vault = vault;
     this.fetch = fetch;
     this.call = http(this.baseUrl, fetch);
+  }
+
+  // Links this vault to the person's account on a host that offers it (tacitme: POST /owner-link, a device code). The
+  // person opens the URL that onCode gets ({ userCode, verificationUrl, expiresIn }), signed in, and approves; this
+  // waits for that, then keeps the owner credential in the vault for this relay. It is never returned or printed:
+  // OwnerClients made on this vault without an ownerToken use it, so the channels they make are the account's and show
+  // on its owner page. Linking again replaces it. Resolves to { expiresAt }.
+  static async link({ baseUrl, vault, label, fetch, onCode = () => {}, pollMs }) {
+    const base = baseUrl.replace(/\/+$/, '');
+    const call = http(base, fetch);
+    let start;
+    try {
+      start = await call('POST', '/owner-link', { body: { label } });
+    } catch (e) {
+      if (e.status === 404 || e.status === 405) throw new Error(`${base} does not offer owner linking: use an owner token from its operator instead`);
+      throw e;
+    }
+    await onCode({ userCode: start.user_code, verificationUrl: start.verification_url, expiresIn: start.expires_in });
+    for (;;) {
+      await new Promise((ok) => setTimeout(ok, pollMs ?? start.interval * 1000));
+      const r = await call('POST', '/owner-link/token', { body: { device_code: start.device_code } }); // 410 once expired or declined
+      if (r.status !== 'approved') continue;
+      vault.state.links ??= {};
+      vault.state.links[base] = { token: r.owner_token, expiresAt: r.expires_at, label: label ?? null };
+      await vault.save();
+      return { expiresAt: r.expires_at };
+    }
   }
 
   _owned(channelId) {

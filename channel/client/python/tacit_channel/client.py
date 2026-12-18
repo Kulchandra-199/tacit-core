@@ -607,9 +607,38 @@ class OwnerClient:
 
     def __init__(self, base_url, owner_token, vault):
         self.base_url = base_url.rstrip("/")
-        self.token = owner_token
+        # With no owner_token, a credential this vault got from OwnerClient.link for this relay is used, if there is one.
+        self.token = owner_token or (vault.state.get("links") or {}).get(self.base_url, {}).get("token") or ""
         self.vault = vault
         self.call = _http(self.base_url)
+
+    @classmethod
+    def link(cls, base_url, vault, label=None, on_code=None, poll_s=None):
+        """Links the vault to the person's account on a host that offers it (tacitme), as OwnerClient.link in JS.
+
+        on_code gets {"user_code", "verification_url", "expires_in"}: the person opens the URL signed in and approves.
+        Waits for that, then keeps the owner credential in the vault for this relay, never returned or printed:
+        OwnerClients made on this vault without an owner token use it. Returns {"expires_at"}. Raises ChannelError 410
+        when the code expires or is declined.
+        """
+        base = base_url.rstrip("/")
+        call = _http(base)
+        try:
+            start = call("POST", "/owner-link", body={"label": label})
+        except ChannelError as e:
+            if e.status in (404, 405):
+                raise ValueError(base + " does not offer owner linking: use an owner token from its operator instead") from None
+            raise
+        if on_code:
+            on_code({k: start[k] for k in ("user_code", "verification_url", "expires_in")})
+        while True:
+            time.sleep(start["interval"] if poll_s is None else poll_s)
+            r = call("POST", "/owner-link/token", body={"device_code": start["device_code"]})  # 410 once expired or declined
+            if r.get("status") != "approved":
+                continue
+            vault.state.setdefault("links", {})[base] = {"token": r["owner_token"], "expiresAt": r["expires_at"], "label": label}
+            vault.save()
+            return {"expires_at": r["expires_at"]}
 
     def _owned(self, channel_id):
         o = self.vault.state["owned"].get(channel_id)

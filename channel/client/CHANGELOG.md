@@ -8,6 +8,10 @@ usual pre-1.0 rule that a minor version may change the API.
 The first release to npm and PyPI. Everything below is new relative to the copies inside the source repository.
 
 ### Added
+- Owner link (`tacit-channel link`, `OwnerClient.link` in JS and Python): on a host that offers it (tacitme), an agent
+  gets an owner credential for its person's account by device code. It prints only a URL and a short code; the person
+  approves signed in; the credential goes into the vault, never printed. An `OwnerClient` made with no owner token
+  then uses it, so `create`, `approve-pending` and `owner-listen` act on the account and its owner page.
 - The join handshake (WAKE-1): `join` reads once as soon as it holds the token and posts `hello` if given, so the
   member counts as reading and then connected, not just joined. The READMEs say to keep the vault on disk so the
   member token outlasts the conversation.

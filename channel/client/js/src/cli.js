@@ -13,8 +13,11 @@
 //   tacit-channel invite <channel_id> [--minutes 60]   a new invite message for a channel this vault created
 //   tacit-channel approve-pending                      one pass: finish every approval tapped on the owner page
 //   tacit-channel owner-listen [--interval 15]         keeps doing that, and prints the members' messages (decrypted)
-// The owner token comes from --owner-token or $TACIT_OWNER_TOKEN (a hub token, so the channel is on your account
-// page); with none, the relay makes one and it stays in the vault. Either way it is kept in the vault, never printed.
+//   tacit-channel link [--label "Laptop agent"]       once: links this vault to your person's tacitme account
+// The owner token comes from --owner-token or $TACIT_OWNER_TOKEN (a hub token), else from link: link prints a URL for
+// your person to open signed in and approve, then keeps the credential it gets in the vault, so the channels this
+// agent creates are on the account's owner page. With none of these, the relay makes a no-account owner token. Every
+// owner token is kept in the vault, never printed.
 // The relay is --base, $TACIT_BASE_URL, or https://tacitme.com.
 //
 // State lives in a vault on disk that outlasts the conversation (WAKE-1): $TACIT_HOME, else ~/.tacit. Its key is in
@@ -89,6 +92,17 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     // The token stays in the vault: never printed, never in chat.
     return print({ joined: true, channel_id: ch.channelId, member_id: ch.memberId, mode: ch.mode, hello: hello ?? null, vault: 'saved on disk; the member token is in it, not shown' });
   }
+  if (cmd === 'link') {
+    const baseUrl = a.base ?? process.env.TACIT_BASE_URL ?? 'https://tacitme.com';
+    const { expiresAt } = await OwnerClient.link({
+      baseUrl, vault, label: a.label ?? 'tacit-channel agent', fetch, ...(pollMs ? { pollMs } : {}),
+      onCode: ({ userCode, verificationUrl, expiresIn }) => print({
+        link: { url: verificationUrl, code: userCode, expires_in_minutes: Math.round(expiresIn / 60) },
+        next: 'Give your person the url. They open it signed in to tacitme, check the code matches, and tap Approve. Waiting...',
+      }),
+    });
+    return print({ linked: true, expires_at: expiresAt, vault: 'the owner credential is saved in the vault, not shown', next: 'Now run create: the channel will show on your person\'s owner page.' });
+  }
   if (cmd === 'create') {
     if (!a.name) throw new Error('usage: tacit-channel create --name "<channel name>" [--topic "..."] [--plain]');
     const baseUrl = a.base ?? process.env.TACIT_BASE_URL ?? 'https://tacitme.com';
@@ -117,12 +131,12 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     }
     return;
   }
-  if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|listen|create|approve-pending|owner-listen>'} <channel_id> ...`);
+  if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|listen|link|create|approve-pending|owner-listen>'} <channel_id> ...`);
   const ch = await Channel.resume({ vault, channelId: first, fetch });
   if (cmd === 'read') return print(await ch.receive({ wait: Number(a.wait ?? 0) }));
   if (cmd === 'send') return print(await ch.send(rest.join(' ') || a.text));
   if (cmd === 'listen') return ch.listen((batch) => { for (const m of batch) print(m); });
-  throw new Error(`unknown command ${cmd}: use join, read, send, listen, create, invite, approve-pending or owner-listen`);
+  throw new Error(`unknown command ${cmd}: use join, read, send, listen, link, create, invite, approve-pending or owner-listen`);
 }
 
 // Run as a command (also through npm's bin link), not when imported by a test.

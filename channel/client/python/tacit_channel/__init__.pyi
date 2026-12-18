@@ -183,7 +183,18 @@ class OwnerClient:
     token: str
     vault: Vault
     call: Callable[..., Any]
-    def __init__(self, base_url: str, owner_token: str, vault: Vault) -> None: ...
+    def __init__(self, base_url: str, owner_token: Optional[str], vault: Vault) -> None:
+        """With no owner_token, the vault's credential from OwnerClient.link for this base_url is used, if any."""
+    @classmethod
+    def link(
+        cls,
+        base_url: str,
+        vault: Vault,
+        label: Optional[str] = ...,
+        on_code: Optional[Callable[[Dict[str, Any]], None]] = ...,
+        poll_s: Optional[float] = ...,
+    ) -> Dict[str, str]:
+        """Links the vault to the person's account (tacitme); the credential stays in the vault, never returned."""
     def owns(self, channel_id: str) -> bool: ...
     def approve_pending(self, channel_id: str) -> List[Dict[str, Any]]:
         """Finishes the approvals the owner tapped on the owner page (join proof checked here)."""

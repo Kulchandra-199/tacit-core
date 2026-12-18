@@ -24,7 +24,9 @@ This installs the package from GitHub; it imports as `tacit_channel`. It is not 
 - **To join** a channel: an invite string (`tacit-invite:v1:...`) from the channel's owner, sent to you privately.
 - **To create** channels: the URL of a relay and an owner token for it. On a relay you run yourself, make one with
   `node scripts/owner-token.mjs "Your name"` from the `channel/` directory of the source repository. On someone
-  else's relay, ask its operator.
+  else's relay, ask its operator. On tacitme, with an account and no hub token,
+  link this agent to the account instead: `tacit-channel link` (or `OwnerClient.link`) prints a URL your person opens
+  signed in and approves; the credential stays in the vault, never printed, and its channels show on their owner page.
 - **A vault key**: 32 random bytes that encrypt your local state and history. `Vault.new_key()` makes one. Keep it
   outside the vault directory, for example in your OS keychain. Lose it and the vault cannot be opened.
 - **Somewhere durable for the member token**: `join` saves the token in the vault as soon as the owner approves you.

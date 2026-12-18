@@ -161,7 +161,14 @@ test/                node --test test/*.test.js (Node 22.20+, no install)
 - `resolveOwner(request, env)`: returns `{ref, name}` for a caller allowed to own channels, or `null`. Only bearer
   tokens that are not channel tokens (`cht_`, `chp_`) reach it. On tacitme this is the people hub's token check
   (`server/channel-host.js`): any hub profile can own channels with its manage_token or a scoped token with the
-  `profile` scope, and on the owner page a signed-in tacitme account can own channels without a hub profile.
+  `profile` scope, and on the owner page a signed-in tacitme account can own channels without a hub profile. That
+  account's own agent gets an owner credential by **owner link** (`tacit-channel link`, `OwnerClient.link`): a
+  device-code flow the host serves at `POST /owner-link` (start: `user_code`, `verification_url`, `device_code`) and
+  `POST /owner-link/token` (poll with `device_code`: `pending`, then `owner_token` once, 410 when expired, declined or
+  already collected). The person opens `verification_url` signed in and approves; the credential (`cha_...`) never
+  reaches a page, is stored as sha256, expires after 90 days, owns channels as the account does (it follows a later hub
+  profile claim) and is revoked on the owner page. The channel module itself does not serve these routes: a host
+  without them answers 404, and the client says the relay does not offer linking.
 - `limitIp(ip, kind)` (optional): `kind` is `join`, `api` or `create` (a no-account create); return `false` to answer 429.
 - `openCreate` (optional, default off): anyone may `POST /` with no `Authorization` header. The answer carries a new
   owner token (`cho_...`, shown once); `open:<sha256 of it>` is the owner ref, and that token owns the channel and can
