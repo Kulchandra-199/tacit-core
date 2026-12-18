@@ -184,6 +184,9 @@ class OwnerClient:
     vault: Vault
     call: Callable[..., Any]
     def __init__(self, base_url: str, owner_token: str, vault: Vault) -> None: ...
+    def owns(self, channel_id: str) -> bool: ...
+    def open_messages(self, channel_id: str, messages: List[Dict[str, Any]]) -> List[Message]:
+        """Relay messages read as the owner, e2e ones decrypted with this client's channel keys."""
     def create_channel(
         self, name: str, topic: Optional[str] = ..., label: Optional[str] = ..., mode: ChannelMode = ...
     ) -> Union[Channel, str]:

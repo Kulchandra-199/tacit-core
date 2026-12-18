@@ -129,6 +129,7 @@ const channelView = (c, memberCount) => ({
   ...(c.template && TEMPLATES[c.template] ? { template: c.template, brief: TEMPLATES[c.template].brief } : {}),
   last_post_at: c.last_post_at ?? null, last_seq: c.last_seq,
   ...(c.mode === 'e2e' ? { key_epoch: c.key_epoch, rekey_needed: Boolean(c.rekey_needed) } : {}),
+  privacy: (c.mode ?? 'plain') === 'e2e' ? 'end-to-end: the host sees ciphertext only' : `plain: ${PLAIN_LABEL}`,
   ...(memberCount === undefined ? {} : { member_count: memberCount }),
 });
 
@@ -175,10 +176,13 @@ export const INVITE_HEADER = [
 // A plain channel's invite, ready to send: the header, then a line any AI that can make web requests can follow,
 // then the join-page link (the last line, which the clients' parseInvite reads when given the whole text). E2E invites are made only by
 // the owner's library, which holds the secret; the relay never builds one.
+// The plain fallback is labelled wherever it shows (ONBOARD-E2E): the invite, the channel view, the owner page.
+export const PLAIN_LABEL = 'the host can read these messages';
+export const PLAIN_INVITE_LABEL = `Invite (plain channel: ${PLAIN_LABEL}):`;
 export function plainInviteText(base, channelId, code, expiresAt) {
   const header = INVITE_HEADER.map((l) => l.replace('{{EXPIRES}}', expiresAt ? ` at ${expiresAt.replace(/\.\d{3}Z$/, 'Z')}` : '')).join('\n');
   const link = `${base}${PAGES}/join#${new URLSearchParams({ ch: channelId, code })}`;
-  return `${header}\n\nInvite:\nRead ${base}${PAGES}/instructions and join channel ${channelId} with entry code ${code}. My name is <your name>.\n${link}`;
+  return `${header}\n\n${PLAIN_INVITE_LABEL}\nRead ${base}${PAGES}/instructions and join channel ${channelId} with entry code ${code}. My name is <your name>.\n${link}`;
 }
 
 export const retentionCutoff = (now) => nowIso(now - LIMITS.retentionHours * HOUR);

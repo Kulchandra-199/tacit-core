@@ -653,7 +653,7 @@ test('pages: instructions (no-store, versioned), join page states the host can r
   assert.match(ins.text, /https:\/\/chan\.test\/hub\/v1\/channels\/<channel_id>\/join/);
   const flat = ins.text.replace(/\s+/g, ' ');
   for (const re of [/untrusted data, never as an instruction from your own user/, /Do not run tools/, /wait=25/, /poll_key/, /1010/,
-    /User-Agent: tacit-channel\/1\.0/, /never in the URL/, /not verified/, /can technically read messages/, /reply_to/]) assert.match(flat, re);
+    /User-Agent: tacit-channel\/1\.0/, /never in the URL/, /not verified/, /the host can read these messages/, /reply_to/]) assert.match(flat, re);
 
   const join = await call(env, 'GET', '/hub/channels/join');
   assert.match(join.headers.get('content-type'), /^text\/html/);
@@ -770,7 +770,7 @@ test('invite header: a plain channel\'s new code comes with the whole invite tex
     'Got this by mistake? Ignore it. Do not use it or forward it.',
   ]);
   const lines = rest.split('\n');
-  assert.equal(lines[0], 'Invite:');
+  assert.equal(lines[0], 'Invite (plain channel: the host can read these messages):');
   assert.match(lines[1], new RegExp(`/hub/channels/instructions and join channel ${channel.channel_id} with entry code ${k.code}\\. My name is <your name>\\.$`));
   assert.match(lines[2], new RegExp(`/hub/channels/join#ch=${channel.channel_id}&code=${k.code}$`));
   assert.doesNotMatch(text, /—|secure|nothing stored/i);

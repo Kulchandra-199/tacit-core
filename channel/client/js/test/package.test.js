@@ -68,4 +68,11 @@ test('the repo-root package.json (for npm install github:Kulchandra-199/tacit-co
   assert.equal(root.types, at(pkg.types));
   assert.deepEqual(root.exports['.'], { types: at(pkg.exports['.'].types), default: at(pkg.exports['.'].default) });
   assert.deepEqual(root.files, ['channel/client/js/src/']);
+  // The command an agent runs to join from one paste (ONBOARD-E2E): the same bin from the git install.
+  assert.deepEqual(root.bin, Object.fromEntries(Object.entries(pkg.bin).map(([k, v]) => [k, at(v)])));
+});
+
+test('the tacit-channel command ships in src/ and is executable', () => {
+  assert.deepEqual(pkg.bin, { 'tacit-channel': './src/cli.js' });
+  assert.match(read('../src/cli.js'), /^#!\/usr\/bin\/env node\n/);
 });

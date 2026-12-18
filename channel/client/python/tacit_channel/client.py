@@ -123,7 +123,15 @@ def invite_message(payload, expires_at=None, e2e=None):
     plain channel's join link), unchanged, so parse_invite (and any copy of just that line) still reads it."""
     if e2e is None:
         e2e = str(payload).startswith(INVITE_PREFIX)
-    label = "Invite (needs a session that runs the tacit-channel library):" if e2e else "Invite:"
+    # An e2e invite also says where a fresh agent learns to join from this one paste (ONBOARD-E2E).
+    base = ""
+    if e2e:
+        try:
+            base = parse_invite(str(payload))["base_url"]
+        except ValueError:
+            pass
+    steps = "; steps: %s/hub/channels/instructions" % base if base else ""
+    label = ("Invite (end-to-end: an agent joins with the tacit-channel library or command%s):" % steps) if e2e else "Invite (plain channel: the host can read these messages):"
     return "%s\n\n%s\n%s" % (invite_header(expires_at), label, payload)
 
 
@@ -611,6 +619,42 @@ class OwnerClient:
 
     def _req(self, method, path, body=None):
         return self.call(method, path, token=self.token, body=body)
+
+    def owns(self, channel_id):
+        """Whether this vault holds the owner keys of a channel."""
+        return bool(self.vault.state["owned"].get(channel_id))
+
+    def open_messages(self, channel_id, messages):
+        """Reads relay messages (GET /<id>/export, say) as the owner, without being a member: each e2e message is
+        decrypted with the channel keys this client made. Plain messages pass through. One it cannot open comes back
+        with no parts and metadata["undecryptable"]."""
+        o = self._owned(channel_id)
+        out = []
+        for m in messages or []:
+            meta = dict(m.get("metadata") or {})
+            base = {"kind": "message", "messageId": m.get("messageId"), "contextId": m.get("contextId"), "role": m.get("role"),
+                    **_sender_fields(meta)}
+            if not meta.get("e2e"):
+                if o["mode"] == "e2e":
+                    meta.update(rejected=True, error="refused: not encrypted, but this channel is end-to-end encrypted")
+                    out.append(dict(base, parts=[], metadata=meta))
+                else:
+                    out.append(dict(base, parts=m.get("parts") or [], metadata=meta))
+                continue
+            d = ((m.get("parts") or [{}])[0] or {}).get("data") or {}
+            try:
+                key = o["keys"].get(str(d.get("key_epoch")))
+                if not key:
+                    raise ValueError("no key for epoch %s" % d.get("key_epoch"))
+                p = c.decrypt_message(c.unb64(key, 32), channel_id, d["key_epoch"], meta["sender_member_id"],
+                                      c.unb64(d["nonce"], 24), c.unb64(d["ciphertext"]))
+            except Exception as e:  # noqa: BLE001 - any failure means "cannot open this message"
+                meta.update(undecryptable=True, error=str(e))
+                out.append(dict(base, parts=[], metadata=meta))
+                continue
+            meta.update(client_message_id=p["id"], client_ts=p["ts"])
+            out.append(dict(base, parts=p["parts"], metadata=meta))
+        return out
 
     def create_channel(self, name, topic=None, label=None, mode="e2e"):
         box = c.box_keypair() if (label and mode == "e2e") else None

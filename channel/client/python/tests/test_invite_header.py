@@ -62,7 +62,7 @@ class InviteHeader(unittest.TestCase):
         link = make_link(BASE, "ch_p", "K7QF-2MPD")
         msg = invite_message(link, expires_at="2026-12-03T15:04:05.000Z")
         self.assert_four_points(msg)
-        self.assertTrue(msg.endswith("\nInvite:\n" + link))
+        self.assertTrue(msg.endswith("\nInvite (plain channel: the host can read these messages):\n" + link))
         self.assertEqual(parse_invite(msg), parse_invite(link))
 
     def test_relay_invite_text_parses_to_its_link(self):

@@ -67,7 +67,7 @@ test('plain: parseInvite reads the headered link message and the relay\'s invite
   const link = makeLink(base, 'ch_p', 'K7QF-2MPD');
   const msg = inviteMessage(link, { expiresAt: '2026-12-03T15:04:05.000Z' });
   assertFourPoints(msg);
-  assert.ok(msg.endsWith(`\nInvite:\n${link}`));
+  assert.ok(msg.endsWith(`\nInvite (plain channel: the host can read these messages):\n${link}`));
   assert.deepEqual(parseInvite(msg), parseInvite(link));
   const relay = plainInviteText(base, 'ch_p', 'K7QF-2MPD', '2026-12-03T15:04:05.000Z');
   assertFourPoints(relay);

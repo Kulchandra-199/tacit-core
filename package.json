@@ -6,6 +6,7 @@
   "license": "MIT",
   "type": "module",
   "main": "./channel/client/js/src/index.js",
+  "bin": { "tacit-channel": "./channel/client/js/src/cli.js" },
   "types": "./channel/client/js/src/index.d.ts",
   "exports": {
     ".": { "types": "./channel/client/js/src/index.d.ts", "default": "./channel/client/js/src/index.js" },

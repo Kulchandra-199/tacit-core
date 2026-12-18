@@ -245,6 +245,32 @@ class RoundTrip(unittest.TestCase):
             first_read, hello = SRV.query("SELECT first_read_at, hello_at FROM ch_member WHERE id = ?", bo.member_id)[0]
             self.assertTrue(first_read and not hello, mode + ": read once, no hello")
 
+    def test_onboard_owner_reads_hello_without_being_a_member(self):
+        owner = self.owner()
+        ch_id = owner.create_channel("Py onboard")  # e2e by default, no member session of its own
+        self.assertTrue(owner.owns(ch_id))
+        msg = owner.invite(ch_id)["message"]
+        self.assertIn("/hub/channels/instructions", msg)
+        box = {}
+        t = threading.Thread(target=lambda: box.update(ch=Channel.join(Vault.memory(), "Alex", "A", invite=msg, poll_s=0.05,
+                                                                      hello="A for Alex is here and reading.")))
+        t.start()
+        req = None
+        for _ in range(200):
+            reqs = owner.pending(ch_id)
+            if reqs:
+                req = reqs[0]
+                break
+            time.sleep(0.01)
+        self.assertTrue(req["verified"])
+        owner.approve(ch_id, req["join_id"])
+        t.join(10)
+        stored = "\n".join(r[0] for r in SRV.query("SELECT parts FROM ch_message WHERE channel_id = ?", ch_id))
+        self.assertNotIn("is here and reading", stored)
+        exported = owner._req("GET", "/%s/export" % ch_id)["messages"]
+        seen = owner.open_messages(ch_id, exported)
+        self.assertEqual(seen[0]["parts"][0]["text"], "A for Alex is here and reading.")
+
     # ---------- regressions for the security review's blockers (issue #44) ----------
 
     def test_b1_joiner_gets_fresh_key_and_no_backlog(self):

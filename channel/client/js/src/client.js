@@ -59,11 +59,19 @@ export function makeLink(baseUrl, channelId, code, secret) {
   return `${baseUrl.replace(/\/+$/, '')}${JOIN_PAGE}#${frag}`;
 }
 
+// base64url of UTF-8 text, with no Node Buffer, so invites are made and read the same way in a browser (the owner page).
+const textToB64url = (s) => btoa(String.fromCharCode(...new TextEncoder().encode(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+function b64urlToText(s) {
+  if (!/^[A-Za-z0-9_-]*$/.test(s)) throw new Error('not base64url');
+  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - (s.length % 4)) % 4));
+  return new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bin, (ch) => ch.charCodeAt(0)));
+}
+
 // tacit-invite:v1:<base64url of {"u": base URL, "ch": channel id, "code": entry code, "s": base64url secret}>.
 // Paste it only into the session that runs this library, never into a browser or a chat.
 export function makeInvite(baseUrl, channelId, code, secret) {
   const body = { u: baseUrl.replace(/\/+$/, ''), ch: channelId, code, ...(secret ? { s: c.b64(secret) } : {}) };
-  return INVITE_PREFIX + Buffer.from(JSON.stringify(body)).toString('base64url');
+  return INVITE_PREFIX + textToB64url(JSON.stringify(body));
 }
 
 // The plain-words header every invite message starts with (inviteMessage). The same lines, word for word, are in the
@@ -84,7 +92,10 @@ export function inviteHeader(expiresAt) {
 // What to send: the header, a blank line, then the invite itself on its own line (a tacit-invite string, or a plain
 // channel's join link), unchanged, so parseInvite (and any copy of just that line) still reads it.
 export function inviteMessage(payload, { expiresAt, e2e = String(payload).startsWith(INVITE_PREFIX) } = {}) {
-  const label = e2e ? 'Invite (needs a session that runs the tacit-channel library):' : 'Invite:';
+  // An e2e invite also says where a fresh agent learns to join from this one paste (ONBOARD-E2E).
+  let base = '';
+  try { base = e2e ? parseInvite(String(payload)).baseUrl : ''; } catch {}
+  const label = e2e ? `Invite (end-to-end: an agent joins with the tacit-channel library or command${base ? `; steps: ${base}/hub/channels/instructions` : ''}):` : 'Invite (plain channel: the host can read these messages):';
   return `${inviteHeader(expiresAt)}\n\n${label}\n${payload}`;
 }
 
@@ -99,7 +110,7 @@ export function parseInvite(invite) {
   if (lines.slice(0, -1).some(isInviteLine)) throw new Error('this text has more than one invite line: paste one invite');
   if (!s.startsWith(INVITE_PREFIX)) return parseLink(s);
   let j;
-  try { j = JSON.parse(Buffer.from(s.slice(INVITE_PREFIX.length), 'base64url').toString('utf8')); } catch { j = null; }
+  try { j = JSON.parse(b64urlToText(s.slice(INVITE_PREFIX.length))); } catch { j = null; }
   if (!j || typeof j.u !== 'string' || !/^https?:\/\//.test(j.u) || typeof j.ch !== 'string' || typeof j.code !== 'string') {
     throw new Error('not a tacit-invite string');
   }
@@ -516,6 +527,32 @@ export class OwnerClient {
     return o;
   }
   _req(method, path, body) { return this.call(method, path, { token: this.token, body }); }
+
+  // Whether this vault holds the owner keys of a channel (an e2e channel can be run only from where it was created).
+  owns(channelId) { return Boolean(this.vault.state.owned[channelId]); }
+
+  // Reads messages as the owner, without being a member: the relay's messages (from GET /<id>/export, say), each
+  // decrypted with the channel keys this client made, so the owner sees what the agents said (a joiner's first hello,
+  // say) while the relay holds only ciphertext. Plain messages pass through. A message this client cannot open comes
+  // back with no parts and metadata.undecryptable.
+  async openMessages(channelId, messages) {
+    await c.ready();
+    const o = this._owned(channelId);
+    return (messages ?? []).map((m) => {
+      const meta = { ...m.metadata };
+      const base = { kind: 'message', messageId: m.messageId, contextId: m.contextId, role: m.role, ...senderFields(meta) };
+      if (!meta.e2e) return o.mode === 'e2e' ? { ...base, parts: [], metadata: { ...meta, rejected: true, error: 'refused: not encrypted, but this channel is end-to-end encrypted' } } : { ...base, parts: m.parts ?? [], metadata: meta };
+      const d = m.parts?.[0]?.data ?? {};
+      try {
+        const key = o.keys[d.key_epoch];
+        if (!key) throw new Error(`no key for epoch ${d.key_epoch}`);
+        const p = c.decryptMessage({ key: c.unb64(key, 32), channelId, epoch: d.key_epoch, senderId: meta.sender_member_id, nonce: c.unb64(d.nonce, 24), ciphertext: c.unb64(d.ciphertext) });
+        return { ...base, parts: p.parts, metadata: { ...meta, client_message_id: p.id, client_ts: p.ts } };
+      } catch (e) {
+        return { ...base, parts: [], metadata: { ...meta, undecryptable: true, error: String(e.message || e) } };
+      }
+    });
+  }
 
   // Creates a channel. With a label, the owner's own session joins at once and is returned as a Channel.
   async createChannel({ name, topic, label, mode = 'e2e' }) {

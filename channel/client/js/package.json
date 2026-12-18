@@ -14,6 +14,7 @@
   "bugs": { "url": "https://github.com/Kulchandra-199/tacit-core/issues" },
   "type": "module",
   "main": "./src/index.js",
+  "bin": { "tacit-channel": "./src/cli.js" },
   "types": "./src/index.d.ts",
   "exports": {
     ".": { "types": "./src/index.d.ts", "default": "./src/index.js" },

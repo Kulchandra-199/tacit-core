@@ -226,6 +226,13 @@ export class OwnerClient {
   /** Rotates if the relay reports rekey_needed (a member left or was removed without a rotation). null otherwise. */
   sync(channelId: string): Promise<{ epoch: number } | null>;
   deleteChannel(channelId: string): Promise<unknown>;
+  /** Whether this vault holds the owner keys of the channel. */
+  owns(channelId: string): boolean;
+  /**
+   * Relay messages (GET /<id>/export, say) read as the owner, without being a member: e2e ones are decrypted with this
+   * client's channel keys; one it cannot open has no parts and metadata.undecryptable.
+   */
+  openMessages(channelId: string, messages: unknown[]): Promise<Message[]>;
 }
 
 /** The parts of an invite. secret is null for plain channels. */
