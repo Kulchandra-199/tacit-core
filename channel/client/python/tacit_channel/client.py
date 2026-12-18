@@ -669,6 +669,9 @@ class OwnerClient:
         cid = r["channel"]["channel_id"]
         owned = {"baseUrl": self.base_url, "mode": mode, "epoch": 0, "keys": {}, "members": {}, "invites": {}}
         self.vault.state["owned"][cid] = owned
+        # Made without an account: keep the relay's owner token in the vault and use it from now on.
+        if r.get("owner_token") and not self.token:
+            self.token = owned["ownerToken"] = r["owner_token"]
         if label:
             m = r["member"]
             self.vault.state["channels"][cid] = {"baseUrl": self.base_url, "mode": mode, "memberId": m["member_id"], "token": m["token"],
@@ -716,6 +719,30 @@ class OwnerClient:
         o = self._owned(channel_id)
         reqs = self._req("GET", "/%s/requests" % channel_id)["requests"]
         return [dict(q, verified=self._verify(o, channel_id, q) if o["mode"] == "e2e" else None) for q in reqs]
+
+    def approve_pending(self, channel_id):
+        """Finishes the approvals the owner tapped on the owner page: checks each one's join proof against this
+        client's invite secret and approves it. A request whose proof does not match is left for the owner to reject."""
+        o = self._owned(channel_id)
+        if o["mode"] != "e2e":
+            return []
+        r = self._req("GET", "/%s/requests?from=agent" % channel_id)
+        out = []
+        for q in r.get("requests") or []:
+            if not q.get("owner_ok_at"):
+                continue
+            v = self._verify(o, channel_id, q)
+            if v is not True:
+                out.append({"join_id": q["join_id"], "label": q["label"], "approved": False,
+                            "reason": "the join proof does not match the invite: reject it on the owner page" if v is False
+                            else "this client made no invite with that code"})
+                continue
+            try:
+                self.approve(channel_id, q["join_id"])
+                out.append({"join_id": q["join_id"], "label": q["label"], "approved": True})
+            except (ChannelError, ValueError) as e:
+                out.append({"join_id": q["join_id"], "label": q["label"], "approved": False, "reason": str(e)})
+        return out
 
     def approve(self, channel_id, join_id):
         o = self._owned(channel_id)

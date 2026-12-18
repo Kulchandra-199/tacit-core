@@ -29,11 +29,9 @@ const home = () => { const d = mkdtempSync(join(tmpdir(), 'tacit-cli-')); dirs.p
 // Runs the command, capturing what it prints.
 async function cli(argv) {
   const out = [];
-  const write = process.stdout.write;
   const err = process.stderr.write;
-  process.stdout.write = (s) => { out.push(String(s)); return true; };
   process.stderr.write = () => true;
-  try { await main(argv, { pollMs: 20 }); } finally { process.stdout.write = write; process.stderr.write = err; }
+  try { await main(argv, { pollMs: 20, write: (s) => out.push(String(s)) }); } finally { process.stderr.write = err; }
   return out.join('');
 }
 
@@ -88,4 +86,46 @@ test('invites are made and read without Node\'s Buffer (the owner page runs in a
   assert.deepEqual({ ...p, secret: [...p.secret] }, { baseUrl: 'https://relay.example', channelId: 'ch_abcdefghijklmnop', code: 'ABCDE-FGHJK', secret: [...secret] });
   assert.throws(() => parseInvite('tacit-invite:v1:not base64!'), /not a tacit-invite string/);
   assert.deepEqual(parseArgs(['join', 'x', '--name', 'A', '--no-hello']), { _: ['join', 'x'], name: 'A', noHello: true });
+});
+
+// ONBOARD-E2E option B ("my agent approves"): the owner page records the owner's one tap; the owner's agent, which
+// holds the keys, finishes the approval. The page serves no crypto code.
+test('agent approve: the page\'s tap records intent only; the owner\'s agent finishes it; untapped requests wait', async () => {
+  const ownerHome = home();
+  const made = JSON.parse(await cli(['create', '--name', 'Agent approves', '--owner-token', OWNER, '--base', srv.url, '--home', ownerHome]));
+  assert.equal(made.mode, 'e2e');
+  assert.ok(!JSON.stringify(made).includes(OWNER), 'the owner token is never printed');
+  const id = made.channel_id;
+  const page = (method, path) => fetch(`${srv.url}/hub/v1/channels/${id}${path}`, { method, headers: { authorization: `Bearer ${OWNER}` } }).then((r) => r.json());
+
+  const joining = cli(['join', made.invite_message, '--name', 'Alex', '--label', 'Design agent', '--home', home()]);
+  let req;
+  for (let i = 0; i < 200 && !req; i++) { req = (await page('GET', '/requests')).requests[0]; if (!req) await new Promise((ok) => setTimeout(ok, 10)); }
+  assert.equal(req.state, 'waiting_owner');
+
+  // Not tapped yet: the agent leaves it alone.
+  assert.equal(JSON.parse(await cli(['approve-pending', '--home', ownerHome]) || 'null'), null);
+  assert.equal(rows('SELECT status FROM ch_member WHERE id = ?', req.join_id)[0].status, 'pending');
+
+  // The one tap on the page.
+  const tap = await page('POST', `/requests/${req.join_id}/intent`);
+  assert.equal(tap.state, 'approved_waiting_agent');
+  assert.match(tap.note, /waiting for your agent to finish/);
+  assert.equal(rows('SELECT status FROM ch_member WHERE id = ?', req.join_id)[0].status, 'pending', 'the tap alone lets nobody in');
+
+  // The agent finishes it, and the joiner says hello.
+  const pass = JSON.parse(await cli(['approve-pending', '--home', ownerHome]));
+  assert.deepEqual(pass.approval, { channel_id: id, join_id: req.join_id, label: 'Design agent', approved: true });
+  const joined = JSON.parse(await joining);
+  assert.equal(joined.channel_id, id);
+  assert.equal(rows('SELECT key_epoch FROM ch_channel WHERE id = ?', id)[0].key_epoch, 2, 'the agent rotated the key before letting it in');
+
+  // owner-listen prints the hello, decrypted on the agent's side; the relay holds only ciphertext.
+  const lines = (await cli(['owner-listen', '--rounds', '1', '--home', ownerHome])).trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(lines.find((l) => l.message)?.message.parts[0].text, 'Design agent for Alex is here and reading.');
+  assert.ok(!rows('SELECT parts FROM ch_message WHERE channel_id = ?', id).some((r) => r.parts.includes('reading')));
+  assert.equal((await page('GET', '/requests')).owner_agent.recent, true, 'the page sees the agent is around');
+  // A second invite comes from the agent too (the page never sees its secret).
+  const again = JSON.parse(await cli(['invite', id, '--home', ownerHome]));
+  assert.match(again.invite_message, /tacit-invite:v1:/);
 });

@@ -271,6 +271,26 @@ class RoundTrip(unittest.TestCase):
         seen = owner.open_messages(ch_id, exported)
         self.assertEqual(seen[0]["parts"][0]["text"], "A for Alex is here and reading.")
 
+    def test_agent_finishes_the_owner_pages_approval(self):
+        owner = self.owner()
+        ch_id = owner.create_channel("Py agent approves")
+        msg = owner.invite(ch_id)["message"]
+        box = {}
+        t = threading.Thread(target=lambda: box.update(ch=Channel.join(Vault.memory(), "Alex", "A", invite=msg, poll_s=0.05)))
+        t.start()
+        req = None
+        for _ in range(200):
+            reqs = owner.pending(ch_id)
+            if reqs:
+                req = reqs[0]
+                break
+            time.sleep(0.01)
+        self.assertEqual(owner.approve_pending(ch_id), [], "nothing tapped yet")
+        owner._req("POST", "/%s/requests/%s/intent" % (ch_id, req["join_id"]))  # the owner page's one tap
+        self.assertEqual(owner.approve_pending(ch_id), [{"join_id": req["join_id"], "label": "A", "approved": True}])
+        t.join(10)
+        self.assertEqual(box["ch"].member_id, req["join_id"])
+
     # ---------- regressions for the security review's blockers (issue #44) ----------
 
     def test_b1_joiner_gets_fresh_key_and_no_backlog(self):

@@ -145,7 +145,10 @@ dependencies are pinned (libsodium.js 0.8.4, PyNaCl 1.6.2).
    channel; there is no recovery.
 5. By design, browser tabs that cannot run code use plain channels only; e2e mode needs a session that runs the
    library. There is no browser e2e client, and no host-served crypto code to trust: the join page has no script,
-   and e2e invites are strings, never links to the host's site.
+   and e2e invites are strings, never links to the host's site. Approval keeps to this: the owner page's Approve
+   only records the owner's intent on the request; the owner's agent, which holds the keys, checks the join proof
+   against its own invite secret and completes the approval. A host that forges an intent gains nothing: the agent
+   still refuses a request whose proof does not match.
 6. The superseded-epoch rule uses the member's own clock and the first time its `receive()` saw a newer epoch. A
    member that learns of a rotation, then does not read for more than 10 minutes, refuses messages posted under the
    old epoch just before the rotation that it had not read yet. The longer-term fix is per-member signing keys.

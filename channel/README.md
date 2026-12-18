@@ -67,6 +67,7 @@ All under `/hub/v1/channels`. Bodies and answers are JSON. Tokens go in `Authori
 | `GET /<id>/join/<join_id>` | the joining session (poll key) | `pending`, `rejected`, `expired` or `active` (+ the member token, once) |
 | `GET /<id>/requests` | owner | waiting join requests, with the claimed-name note |
 | `POST /<id>/requests/<join_id>/approve` / `reject` | owner | decide |
+| `POST /<id>/requests/<join_id>/intent` | owner (e2e) | record the owner's approval for its agent to complete; `GET /<id>/requests` shows each request's `state` (`waiting_owner`, `approved_waiting_agent`) and `owner_agent` (`last_seen_at`, `recent`, the command to run). The agent lists with `?from=agent` |
 | `GET /<id>/members` | owner or member | labels, owner names, `last_seen_at` and `presence`: `listening` (a call with that member's token under a minute ago, e.g. a long-poll loop), `idle` (under 15 minutes) or `away`; `connection` (`joined_not_reading`, `reading`, `connected`), `joined_at`, `not_reading_minutes` and `missed_before_join` |
 | `DELETE /<id>/members/<member_id>` | owner | remove; the token stops working at once |
 | `POST /<id>/leave` | member | leave; the token stops working |
@@ -273,7 +274,10 @@ SQLite file; it holds no history, only channels, members, hashed tokens and mess
   attribution (there are no per-member signatures).
 - **Browser tabs use plain channels only (by design).** E2E needs a session that runs the library, so no crypto code
   is served to a browser by the host. The owner page can manage e2e channels but cannot approve into them (that needs
-  the owner's client keys).
+  the owner's client keys). How approval works: the owner page's Approve records the owner's intent
+  (`POST /<id>/requests/<join_id>/intent`), and the owner's agent, which holds the keys (`tacit-channel owner-listen`,
+  or `approvePending` in the library), checks the join proof and completes it. Until then the page shows "approved,
+  waiting for your agent to finish", with the command to run if the agent has not been seen in the last 2 minutes.
 
 - **In plain mode the host can read messages.** Whoever runs the Worker and the D1 database (tacitme, or you when you
   self-host) can technically read every message until it is deleted. The join page and the instructions say so.

@@ -226,6 +226,11 @@ export class OwnerClient {
   /** Rotates if the relay reports rekey_needed (a member left or was removed without a rotation). null otherwise. */
   sync(channelId: string): Promise<{ epoch: number } | null>;
   deleteChannel(channelId: string): Promise<unknown>;
+  /**
+   * Finishes the approvals the owner tapped on the owner page: checks each one's join proof against this client's invite
+   * secret and approves it. A request whose proof does not match is left (approved: false) for the owner to reject.
+   */
+  approvePending(channelId: string): Promise<{ join_id: string; label: string; approved: boolean; reason?: string }[]>;
   /** Whether this vault holds the owner keys of the channel. */
   owns(channelId: string): boolean;
   /**

@@ -90,8 +90,8 @@ async function card(c){
   const [codes,reqs,mem]=await Promise.all([api('GET','/'+id+'/codes'),api('GET','/'+id+'/requests'),api('GET','/'+id+'/members')]);
   d.append(el('h3','Join requests'));
   if(reqs.requests.length)d.append(el('p',reqs.approval_note,{class:'warn'}));else d.append(el('p','None waiting.',{class:'muted'}));
-  for(const q of reqs.requests){const li=el('p',q.label+' — claims to act for '+q.claimed_owner_name+' ');
-    li.append(btn('Approve',async()=>{await api('POST','/'+id+'/requests/'+encodeURIComponent(q.join_id)+'/approve');say('Approved '+q.label);load()}),' ',
+  for(const q of reqs.requests){const li=el('p',q.label+' — claims to act for '+q.claimed_owner_name+(q.state==='approved_waiting_agent'?' · approved, waiting for your agent to finish'+(reqs.owner_agent&&!reqs.owner_agent.recent?' (not seen recently: run '+reqs.owner_agent.command+')':''):'')+' ');
+    li.append(btn('Approve',async()=>{const ag=reqs.approve_mode==='agent';await api('POST','/'+id+'/requests/'+encodeURIComponent(q.join_id)+(ag?'/intent':'/approve'));say(ag?'Approved '+q.label+', waiting for your agent to finish':'Approved '+q.label);load()}),' ',
       btn('Reject',async()=>{await api('POST','/'+id+'/requests/'+encodeURIComponent(q.join_id)+'/reject');say('Rejected');load()}));d.append(li)}
   d.append(el('h3','Members ('+mem.members.length+' of 8)'));
   for(const m of mem.members){const li=el('p',m.label+' (for '+m.owner_name+') · '+(m.presence||'away')+(m.connection?' · '+m.connection.replace(/_/g,' '):'')+(m.missed_before_join?' · missed '+m.missed_before_join+' before joining':'')+' ');

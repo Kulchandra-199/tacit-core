@@ -562,6 +562,9 @@ export class OwnerClient {
     const id = r.channel.channel_id;
     const owned = { baseUrl: this.baseUrl, mode, epoch: 0, keys: {}, members: {}, invites: {} };
     this.vault.state.owned[id] = owned;
+    // Made without an account: the relay minted an owner token, the only control of the channel. It goes into the
+    // vault (on disk with Vault.open), never anywhere a person sees it, and this client uses it from now on.
+    if (r.owner_token && !this.token) { this.token = r.owner_token; owned.ownerToken = r.owner_token; }
     if (label) {
       this.vault.state.channels[id] = {
         baseUrl: this.baseUrl, mode, memberId: r.member.member_id, token: r.member.token, label: r.member.label, ownerName: r.member.owner_name,
@@ -647,6 +650,32 @@ export class OwnerClient {
   }
 
   reject(channelId, joinId) { return this._req('POST', `/${channelId}/requests/${joinId}/reject`); }
+
+  // Finishes the approvals the owner tapped on the owner page (ONBOARD-E2E). The page holds no keys, so it only
+  // records the intent; this client checks each such request's join proof against its own invite secret and approves
+  // it (rotating the key and sealing it to the joiner). A request whose proof does not match is left for the owner to
+  // reject. Listing with ?from=agent also tells the page this agent is around.
+  async approvePending(channelId) {
+    const o = this._owned(channelId);
+    if (o.mode !== 'e2e') return [];
+    const r = await this._req('GET', `/${channelId}/requests?from=agent`);
+    const out = [];
+    for (const q of r.requests ?? []) {
+      if (!q.owner_ok_at) continue;
+      const v = this._verify(o, channelId, q);
+      if (v !== true) {
+        out.push({ join_id: q.join_id, label: q.label, approved: false, reason: v === false ? 'the join proof does not match the invite: reject it on the owner page' : 'this client made no invite with that code' });
+        continue;
+      }
+      try {
+        await this.approve(channelId, q.join_id);
+        out.push({ join_id: q.join_id, label: q.label, approved: true });
+      } catch (e) {
+        out.push({ join_id: q.join_id, label: q.label, approved: false, reason: String(e.message || e) });
+      }
+    }
+    return out;
+  }
 
   // Removes a member and, in e2e mode, rotates the channel key so they cannot read what comes next.
   async removeMember(channelId, memberId) {

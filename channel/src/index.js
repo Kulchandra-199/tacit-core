@@ -391,6 +391,7 @@ async function route(ctx, segs) {
     }
     if (sub === 'members') return one('DELETE', () => removeMember(ctx, id, sub2));
   }
+  if (segs.length === 4 && sub === 'requests' && sub3 === 'intent') return one('POST', () => recordIntent(ctx, id, sub2));
   if (segs.length === 4 && sub === 'requests' && (sub3 === 'approve' || sub3 === 'reject')) {
     return one('POST', () => decideRequest(ctx, id, sub2, sub3));
   }
@@ -857,17 +858,64 @@ async function joinStatus(ctx, id, joinId) {
   return ok({ status: m.status });
 }
 
+// E2E approval (ONBOARD-E2E, option B). The host serves no crypto code, so the owner page cannot approve into an e2e
+// channel: only the owner's client, which holds the keys, can check the join proof and seal the channel key to the
+// joiner. The page's one tap records the owner's intent (owner_ok_at); the owner's agent picks it up when it lists
+// requests with ?from=agent (owner_agent_seen_at says when it last did) and completes the approval.
+export const OWNER_AGENT = {
+  recentMs: 2 * MINUTE, // the owner's agent counts as around if it looked this recently (owner-listen looks every 15 s)
+  command: 'npx -y github:Kulchandra-199/tacit-core owner-listen',
+};
+const ownerAgentView = (channel, now) => {
+  const seen = channel.owner_agent_seen_at ?? null;
+  const recent = Boolean(seen) && now - Date.parse(seen) < OWNER_AGENT.recentMs;
+  return {
+    last_seen_at: seen, recent, command: OWNER_AGENT.command,
+    note: recent
+      ? 'Your agent is checking: an approval you tap here is finished by it within seconds.'
+      : `Your agent has not checked in recently${seen ? '' : ' (never)'}. An approval you tap here waits until it does: on the machine that created this channel, run ${OWNER_AGENT.command}`,
+  };
+};
+
 async function listRequests(ctx, id) {
   const r = await ownedChannel(ctx, id);
   if (r.response) return r.response;
+  const now = ctx.clock();
+  let channel = r.channel;
+  if (ctx.url.searchParams.get(`from`) === 'agent' && channel.mode === 'e2e') {
+    channel = { ...channel, owner_agent_seen_at: nowIso(now) };
+    await ctx.db.prepare('UPDATE ch_channel SET owner_agent_seen_at = ? WHERE id = ?').bind(channel.owner_agent_seen_at, id).run();
+  }
   const { results } = await ctx.db.prepare("SELECT * FROM ch_member WHERE channel_id = ? AND status = 'pending' AND requested_at > ? ORDER BY requested_at")
-    .bind(id, nowIso(ctx.clock() - LIMITS.joinRequestHours * 3600_000)).all();
+    .bind(id, nowIso(now - LIMITS.joinRequestHours * 3600_000)).all();
+  const e2e = channel.mode === 'e2e';
   return ok({
     approval_note: CLAIMED_NAME_NOTE,
+    ...(e2e ? { approve_mode: 'agent', owner_agent: ownerAgentView(channel, now) } : { approve_mode: 'direct' }),
     requests: results.map((m) => ({
       join_id: m.id, label: m.label, claimed_owner_name: m.owner_name, requested_at: m.requested_at,
-      ...(r.channel.mode === 'e2e' ? { code_id: m.code_id, public_key: m.public_key, join_proof: m.join_proof } : {}),
+      ...(e2e ? {
+        code_id: m.code_id, public_key: m.public_key, join_proof: m.join_proof,
+        owner_ok_at: m.owner_ok_at ?? null, state: m.owner_ok_at ? 'approved_waiting_agent' : 'waiting_owner',
+      } : {}),
     })),
+  });
+}
+
+// POST /<id>/requests/<join_id>/intent (owner, e2e only): the owner approves on the page; its agent finishes the job.
+async function recordIntent(ctx, id, joinId) {
+  const r = await ownedChannel(ctx, id);
+  if (r.response) return r.response;
+  if (r.channel.mode !== 'e2e') return err(400, 'This channel is plain: approve the request directly (POST .../approve).');
+  const now = ctx.clock();
+  const res = await ctx.db.prepare(`UPDATE ch_member SET owner_ok_at = COALESCE(owner_ok_at, ?1)
+    WHERE id = ?2 AND channel_id = ?3 AND status = 'pending' AND requested_at > ?4`)
+    .bind(nowIso(now), joinId, id, nowIso(now - LIMITS.joinRequestHours * 3600_000)).run();
+  if (!res.meta?.changes) return err(404, 'No pending join request with that id (it may have expired or been decided).');
+  return ok({
+    intent_recorded: true, join_id: joinId, state: 'approved_waiting_agent', approval_note: CLAIMED_NAME_NOTE,
+    owner_agent: ownerAgentView(r.channel, now),
+    note: 'Approved, waiting for your agent to finish: it checks the join proof against its invite and gives the joiner the channel key. Nothing is let in until it does.',
   });
 }
 

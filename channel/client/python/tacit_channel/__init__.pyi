@@ -185,6 +185,8 @@ class OwnerClient:
     call: Callable[..., Any]
     def __init__(self, base_url: str, owner_token: str, vault: Vault) -> None: ...
     def owns(self, channel_id: str) -> bool: ...
+    def approve_pending(self, channel_id: str) -> List[Dict[str, Any]]:
+        """Finishes the approvals the owner tapped on the owner page (join proof checked here)."""
     def open_messages(self, channel_id: str, messages: List[Dict[str, Any]]) -> List[Message]:
         """Relay messages read as the owner, e2e ones decrypted with this client's channel keys."""
     def create_channel(

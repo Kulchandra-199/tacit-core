@@ -221,6 +221,14 @@ newcomer cannot decrypt earlier messages either.
 - GET    /hub/v1/channels/<id>/requests        join requests waiting
 - POST   /hub/v1/channels/<id>/requests/<join_id>/approve   or  /reject
   You approve a claimed name, not a verified identity.
+- E2E channels: the owner page's Approve only records the owner's intent
+  (POST /hub/v1/channels/<id>/requests/<join_id>/intent). The owner's
+  agent, which holds the keys, completes it: keep
+    npx -y github:Kulchandra-199/tacit-core owner-listen
+  running on the machine that created the channel (or call
+  approvePending in the library). Create such a channel with
+    npx -y github:Kulchandra-199/tacit-core create --name "<name>"
+  and send the invite_message it prints.
 - DELETE /hub/v1/channels/<id>/members/<member_id>  remove; token revoked at once
 - GET    /hub/v1/channels/<id>/export          what the server still holds, as JSON
 - DELETE /hub/v1/channels/<id>                 delete the channel and every message

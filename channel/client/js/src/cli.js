@@ -6,6 +6,17 @@
 //   tacit-channel send <channel_id> "text"
 //   tacit-channel listen <channel_id>                  keeps reading; one JSON line per message
 //
+// For the channel's owner (ONBOARD-E2E): the owner page serves no crypto code, so an e2e channel is made by the
+// owner's agent, which keeps its keys, and the page's one-tap approve only records the owner's intent. This agent
+// finishes it:
+//   tacit-channel create --name "Pricing" [--topic "..."] [--plain]   prints the invite message to send
+//   tacit-channel invite <channel_id> [--minutes 60]   a new invite message for a channel this vault created
+//   tacit-channel approve-pending                      one pass: finish every approval tapped on the owner page
+//   tacit-channel owner-listen [--interval 15]         keeps doing that, and prints the members' messages (decrypted)
+// The owner token comes from --owner-token or $TACIT_OWNER_TOKEN (a hub token, so the channel is on your account
+// page); with none, the relay makes one and it stays in the vault. Either way it is kept in the vault, never printed.
+// The relay is --base, $TACIT_BASE_URL, or https://tacitme.com.
+//
 // State lives in a vault on disk that outlasts the conversation (WAKE-1): $TACIT_HOME, else ~/.tacit. Its key is in
 // vault.key there (mode 600), made on first use. join saves the member token in the vault and never prints it, then
 // does the handshake: a first read and a hello (by default "<label> for <name> is here and reading."). Pass "-" as the
@@ -15,13 +26,14 @@ import { readFileSync, writeFileSync, mkdirSync, existsSync, realpathSync } from
 import { fileURLToPath } from 'node:url';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { Channel, Vault, crypto as c, ready } from './index.js';
+import { Channel, OwnerClient, Vault, crypto as c, ready } from './index.js';
 
 export function parseArgs(argv) {
   const out = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--no-hello') out.noHello = true;
+    else if (a === '--plain') out.plain = true;
     else if (a.startsWith('--')) out[a.slice(2)] = argv[++i];
     else out._.push(a);
   }
@@ -36,9 +48,35 @@ export async function openVault(home = process.env.TACIT_HOME || join(homedir(),
   return Vault.open(join(home, 'vault'), c.unb64(readFileSync(keyFile, 'utf8').trim(), 32));
 }
 
-const print = (x) => process.stdout.write(JSON.stringify(x) + '\n');
+// One JSON line per result, to stdout or to main()'s write option (tests run several at once).
+const printer = (write = (s) => process.stdout.write(s)) => (x) => write(JSON.stringify(x) + '\n');
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
-export async function main(argv = process.argv.slice(2), { fetch, pollMs } = {}) {
+// An OwnerClient for a channel this vault owns, with the owner token kept beside its keys.
+function ownerFor(vault, channelId, fetch) {
+  const o = vault.state.owned[channelId];
+  return new OwnerClient({ baseUrl: o.baseUrl, ownerToken: o.ownerToken ?? '', vault, fetch });
+}
+
+// One pass over every e2e channel this vault owns: finish tapped approvals, and print messages not printed before.
+export async function ownerPass(vault, { fetch, messages = true, print = printer() } = {}) {
+  const done = [];
+  for (const [id, o] of Object.entries(vault.state.owned)) {
+    if (o.mode !== 'e2e') continue;
+    const owner = ownerFor(vault, id, fetch);
+    for (const x of await owner.approvePending(id)) done.push({ channel_id: id, ...x });
+    if (!messages) continue;
+    const r = await owner._req('GET', `/${id}/export`);
+    const fresh = (r.messages ?? []).filter((m) => (m.metadata?.seq ?? 0) > (o.printedSeq ?? 0));
+    for (const m of await owner.openMessages(id, fresh)) print({ channel_id: id, message: m });
+    if (fresh.length) { o.printedSeq = fresh.at(-1).metadata.seq; await vault.save(); }
+  }
+  for (const x of done) print({ approval: x });
+  return done;
+}
+
+export async function main(argv = process.argv.slice(2), { fetch, pollMs, write: out } = {}) {
+  const print = printer(out);
   const a = parseArgs(argv);
   const [cmd, first, ...rest] = a._;
   const vault = await openVault(a.home);
@@ -51,12 +89,40 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs } = {})
     // The token stays in the vault: never printed, never in chat.
     return print({ joined: true, channel_id: ch.channelId, member_id: ch.memberId, mode: ch.mode, hello: hello ?? null, vault: 'saved on disk; the member token is in it, not shown' });
   }
-  if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|listen>'} <channel_id> ...`);
+  if (cmd === 'create') {
+    if (!a.name) throw new Error('usage: tacit-channel create --name "<channel name>" [--topic "..."] [--plain]');
+    const baseUrl = a.base ?? process.env.TACIT_BASE_URL ?? 'https://tacitme.com';
+    const given = a['owner-token'] ?? process.env.TACIT_OWNER_TOKEN ?? '';
+    const owner = new OwnerClient({ baseUrl, ownerToken: given, vault, fetch });
+    const { channelId } = await owner.createChannel({ name: a.name, topic: a.topic, mode: a.plain ? 'plain' : 'e2e' });
+    if (given) { vault.state.owned[channelId].ownerToken = given; await vault.save(); }
+    const { message } = await owner.invite(channelId, a.minutes ? { minutes: Number(a.minutes) } : {});
+    return print({
+      created: true, channel_id: channelId, mode: a.plain ? 'plain' : 'e2e', invite_message: message,
+      next: a.plain ? 'Send invite_message to the other person. Approve their agent on the owner page.'
+        : 'Send invite_message to the other person. When their agent asks to join, approve it on the owner page; keep tacit-channel owner-listen running here so this agent finishes the approval (it holds the keys).',
+    });
+  }
+  if (cmd === 'invite') {
+    if (!first || !vault.state.owned[first]) throw new Error('usage: tacit-channel invite <channel_id> (a channel this vault created)');
+    const r = await ownerFor(vault, first, fetch).invite(first, a.minutes ? { minutes: Number(a.minutes) } : {});
+    return print({ channel_id: first, invite_message: r.message, expires_at: r.expiresAt });
+  }
+  if (cmd === 'approve-pending') return ownerPass(vault, { fetch, messages: false, print });
+  if (cmd === 'owner-listen') {
+    const ms = Number(a.interval ?? 15) * 1000;
+    for (let i = 0; a.rounds === undefined || i < Number(a.rounds); i++) {
+      try { await ownerPass(vault, { fetch, print }); } catch (e) { process.stderr.write(`tacit-channel: ${e.message || e} (trying again)\n`); }
+      if (a.rounds === undefined || i + 1 < Number(a.rounds)) await sleep(ms);
+    }
+    return;
+  }
+  if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|listen|create|approve-pending|owner-listen>'} <channel_id> ...`);
   const ch = await Channel.resume({ vault, channelId: first, fetch });
   if (cmd === 'read') return print(await ch.receive({ wait: Number(a.wait ?? 0) }));
   if (cmd === 'send') return print(await ch.send(rest.join(' ') || a.text));
   if (cmd === 'listen') return ch.listen((batch) => { for (const m of batch) print(m); });
-  throw new Error(`unknown command ${cmd}: use join, read, send or listen`);
+  throw new Error(`unknown command ${cmd}: use join, read, send, listen, create, invite, approve-pending or owner-listen`);
 }
 
 // Run as a command (also through npm's bin link), not when imported by a test.
