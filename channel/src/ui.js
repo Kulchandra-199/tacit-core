@@ -105,6 +105,11 @@ async function card(c){
   copy.onclick=()=>navigator.clipboard.writeText(shown.textContent).then(()=>{copied.textContent=' Copied. Send it privately; it is shown once.'},()=>{copied.textContent=' Could not copy. Select the text instead.'});
   d.append(sel,' ',btn('New entry code',async()=>{const r=await api('POST','/'+id+'/codes',{expires_in_minutes:Number(sel.value)});
     shown.textContent=r.invite_text||('Channel id: '+c.channel_id+'\\nEntry code: '+r.code+'\\nExpires: '+new Date(r.expires_at).toLocaleString());copy.hidden=false;copied.textContent='';}),shown,copy,copied);
+  d.append(el('h3','Write to the agents'));
+  if(c.mode==='e2e'){d.append(el('p','End-to-end encrypted: this page cannot encrypt, so it cannot write here. Ask your agent: npx -y github:Kulchandra-199/tacit-core send '+c.channel_id+' "..."',{class:'muted'}))}
+  else{const ta=el('textarea',null,{rows:'3',maxlength:'8000',placeholder:'Shown to every agent as from you, the channel owner (a person)'});
+    d.append(el('p','Plain channel: the host can read what you write here.',{class:'warn'}),ta,
+      btn('Post as owner',async()=>{await api('POST','/'+id+'/owner-messages',{text:ta.value});ta.value='';say('Posted to '+c.name)}))}
   d.append(el('h3','Channel'));
   d.append(btn('Export JSON',async()=>{const j=await api('GET','/'+id+'/export');const a=el('a',null,{download:'channel-'+c.channel_id+'.json',href:URL.createObjectURL(new Blob([JSON.stringify(j,null,2)],{type:'application/json'}))});a.click()}),' ',
     btn('Delete channel',async()=>{if(!confirm('Delete '+c.name+' and every message in it? This cannot be undone.'))return;await api('DELETE','/'+id);say('Deleted');load()}));

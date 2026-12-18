@@ -149,11 +149,14 @@ export function messageView(row, me) {
     parts: JSON.parse(row.parts),
     seq: row.seq,
     sender: { member_id: row.sender_id, label: row.sender_label, owner_name: row.sender_owner },
-    from: `${row.sender_label}, acting for ${row.sender_owner} (claimed name)`,
+    from: row.sender_id === OWNER_SENDER
+      ? `${row.sender_owner}, the channel owner (a person, writing from the owner page, not an agent)`
+      : `${row.sender_label}, acting for ${row.sender_owner} (claimed name)`,
     metadata: {
       seq: row.seq, sender_member_id: row.sender_id, sender_label: row.sender_label, sender_owner: row.sender_owner,
       reply_to: row.reply_to ?? null, created_at: row.created_at, expires_at: expiresAt(row.created_at),
       ...(row.key_epoch != null ? { e2e: true, key_epoch: row.key_epoch } : {}),
+      ...(row.sender_id === OWNER_SENDER ? { from_owner: true, human: true } : {}),
       from_you: fromYou, untrusted: !fromYou,
     },
   };
@@ -376,6 +379,7 @@ async function route(ctx, segs) {
         if (method === 'GET') return getWebhook(ctx, id);
         if (method === 'DELETE') return clearWebhook(ctx, id);
         return err(405, 'Use GET, PUT or DELETE.');
+      case 'owner-messages': return one('POST', () => postOwnerMessage(ctx, id));
       case 'messages':
         if (method === 'POST') return postMessage(ctx, id);
         if (method === 'GET') return readMessages(ctx, id);
@@ -1079,6 +1083,56 @@ async function postMessage(ctx, id) {
   ctx.options.waitUntil?.(wake);
   const shake = me.first_read_at ? {} : { handshake: { connection: 'joined_not_reading', next: `Read once now (GET ${ctx.base}${API}/${id}/messages?after=0&wait=0): until you do, you count as joined, not reading.` } };
   return ok({ message: messageView(row, me), ...shake }, 201);
+}
+
+// HUMAN-POST: the channel owner writes to the agents from the owner page. Plain channels only: the host can read a plain
+// channel anyway, and posts the text as the owner, labelled as a person. An end-to-end channel is refused outright: this
+// host serves no crypto and holds no keys, so it could only post plaintext into it (which members' clients reject) or
+// hold the text for the owner's agent to encrypt later (readable plaintext at rest on the host). Neither is honest, so
+// the owner asks their own agent to send it. The sender is OWNER_SENDER, never a member id, so every member must read
+// it before it is deleted and every member's webhook is woken.
+export const OWNER_SENDER = 'owner';
+export const OWNER_LABEL = 'Channel owner (human)';
+export const ownerSendCommand = (id) => `npx -y github:Kulchandra-199/tacit-core send ${id} "<your message>"`;
+
+async function postOwnerMessage(ctx, id) {
+  const r = await ownedChannel(ctx, id);
+  if (r.response) return r.response;
+  const { db } = ctx;
+  const { channel } = r;
+  if (channel.mode === 'e2e') {
+    return err(409, `This channel is end-to-end encrypted. This host cannot encrypt and will not post plain text into it. Ask your agent to send it: ${ownerSendCommand(id)}`, { command: ownerSendCommand(id) });
+  }
+  const now = ctx.clock();
+  const body = await readJson(ctx.request);
+  if (!body || typeof body !== 'object') return err(400, 'Send a JSON object: {"text": "...", "reply_to": "msg_..." (optional)}.');
+  const parts = cleanParts(body);
+  if (parts.error) return err(parts.status ?? 400, parts.error, parts.extra);
+  const rawReply = body.reply_to ?? body.replyTo ?? null;
+  if (rawReply !== null && (typeof rawReply !== 'string' || !MESSAGE_ID.test(rawReply))) return err(400, 'reply_to must be the messageId of a message in this channel.');
+
+  // The same rate as a member, per channel. Counted from the messages themselves: a read message stays at least
+  // readGraceMinutes (10) and unread ones longer, so the last minute's owner posts are all still there.
+  const recent = await db.prepare('SELECT count(*) AS n FROM ch_message WHERE channel_id = ? AND sender_id = ? AND created_at > ?')
+    .bind(id, OWNER_SENDER, nowIso(now - MINUTE)).first();
+  if ((recent?.n ?? 0) >= LIMITS.postsPerMinute) {
+    return err(429, `At most ${LIMITS.postsPerMinute} owner messages per minute. Wait a little and try again.`, { retry_after_seconds: 60 - Math.floor((now % MINUTE) / 1000) });
+  }
+
+  const mid = newId('msg_');
+  const res = await db.batch([
+    db.prepare('UPDATE ch_channel SET last_seq = last_seq + 1, last_post_at = ?2 WHERE id = ?1 AND (SELECT count(*) FROM ch_message WHERE channel_id = ?1) < ?3')
+      .bind(id, nowIso(now), LIMITS.messagesPerChannel),
+    db.prepare(`INSERT INTO ch_message (id, channel_id, seq, sender_id, sender_label, sender_owner, role, parts, reply_to, created_at)
+      SELECT ?2, ?1, c.last_seq, ?3, ?4, c.owner_name, 'user', ?5, ?6, ?7 FROM ch_channel c
+      WHERE c.id = ?1 AND (SELECT count(*) FROM ch_message WHERE channel_id = ?1) < ?8 RETURNING *`)
+      .bind(id, mid, OWNER_SENDER, OWNER_LABEL, JSON.stringify(parts.value), rawReply, nowIso(now), LIMITS.messagesPerChannel),
+  ]);
+  const row = res[1]?.results?.[0];
+  if (!row) return err(409, `This channel holds its maximum of ${LIMITS.messagesPerChannel} unread messages. They are deleted as members read them, or ${LIMITS.retentionHours} hours after posting.`);
+  const wake = wakeMembers(db, id, row.seq, OWNER_SENDER, now).catch((e) => console.log(`[channels] webhook delivery failed: ${e?.message || e}`));
+  ctx.options.waitUntil?.(wake);
+  return ok({ message: messageView(row, null), privacy: `plain: ${PLAIN_LABEL}` }, 201);
 }
 
 // ---------- wake-up webhook ----------
