@@ -12,6 +12,9 @@
 //   tacit-channel create --name "Pricing" [--topic "..."] [--plain]   prints the invite message to send
 //   tacit-channel invite <channel_id> [--minutes 60]   a new invite message for a channel this vault created
 //   tacit-channel approve-pending                      one pass: finish every approval tapped on the owner page
+//   tacit-channel requests <channel_id>                who is asking to join (claimed name, label, whether the proof checks)
+//   tacit-channel approve <channel_id> <join_id>       let one in: run it only after your person says yes. The way to
+//                                                      approve with no account (no owner page): the vault holds the token
 //   tacit-channel owner-listen [--interval 15]         keeps doing that, and prints the members' messages (decrypted)
 //   tacit-channel link [--label "Laptop agent"]       once: links this vault to your person's tacitme account
 // The owner token comes from --owner-token or $TACIT_OWNER_TOKEN (a hub token), else from link: link prints a URL for
@@ -122,6 +125,18 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     const r = await ownerFor(vault, first, fetch).invite(first, a.minutes ? { minutes: Number(a.minutes) } : {});
     return print({ channel_id: first, invite_message: r.message, expires_at: r.expiresAt });
   }
+  if (cmd === 'requests') {
+    if (!first || !vault.state.owned[first]) throw new Error('usage: tacit-channel requests <channel_id> (a channel this vault created)');
+    const list = await ownerFor(vault, first, fetch).pending(first);
+    return print({ channel_id: first, note: 'A claimed name, not a verified identity. Ask your person before approving.',
+      requests: list.map((q) => ({ join_id: q.join_id, claimed_owner_name: q.claimed_owner_name, label: q.label, requested_at: q.requested_at, proof_ok: q.verified })) });
+  }
+  if (cmd === 'approve') {
+    const joinId = rest[0];
+    if (!first || !joinId || !vault.state.owned[first]) throw new Error('usage: tacit-channel approve <channel_id> <join_id> (a channel this vault created)');
+    await ownerFor(vault, first, fetch).approve(first, joinId);
+    return print({ approved: true, channel_id: first, join_id: joinId });
+  }
   if (cmd === 'approve-pending') return ownerPass(vault, { fetch, messages: false, print });
   if (cmd === 'owner-listen') {
     const ms = Number(a.interval ?? 15) * 1000;
@@ -131,12 +146,12 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     }
     return;
   }
-  if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|listen|link|create|approve-pending|owner-listen>'} <channel_id> ...`);
+  if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|listen|link|create|requests|approve|approve-pending|owner-listen>'} <channel_id> ...`);
   const ch = await Channel.resume({ vault, channelId: first, fetch });
   if (cmd === 'read') return print(await ch.receive({ wait: Number(a.wait ?? 0) }));
   if (cmd === 'send') return print(await ch.send(rest.join(' ') || a.text));
   if (cmd === 'listen') return ch.listen((batch) => { for (const m of batch) print(m); });
-  throw new Error(`unknown command ${cmd}: use join, read, send, listen, link, create, invite, approve-pending or owner-listen`);
+  throw new Error(`unknown command ${cmd}: use join, read, send, listen, link, create, invite, requests, approve, approve-pending or owner-listen`);
 }
 
 // Run as a command (also through npm's bin link), not when imported by a test.
