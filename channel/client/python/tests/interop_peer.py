@@ -2,6 +2,7 @@
 
   interop_peer.py member <invite> <vault_dir> <vault_key_hex>   join, send, wait for a reply
   interop_peer.py owner <base_url> <owner_token> <vault_dir> <vault_key_hex>   create, invite, approve, wait, reply
+  interop_peer.py save <vault_dir> <vault_key_hex>            save 20 channels, one at a time, to a vault JS also writes
   interop_peer.py read <vault_dir> <vault_key_hex>            print every history text in a vault
 """
 import json
@@ -54,6 +55,13 @@ def main(argv):
         m = wait_for(ch)
         ch.send("reply from python", reply_to=m["messageId"])
         out(step="got", text=m["parts"][0]["text"], sender=m["metadata"]["sender_owner"])
+    elif mode == "save":
+        v = Vault.open(argv[1], bytes.fromhex(argv[2]))
+        out(step="ready")
+        for i in range(20):
+            v.state["channels"]["ch_py%d" % i] = {"cursor": i}
+            v.save()
+            time.sleep(0.005)
     elif mode == "read":
         v = Vault.open(argv[1], bytes.fromhex(argv[2]))
         out(step="history", texts=[e["parts"][0]["text"] for e in v.history()])

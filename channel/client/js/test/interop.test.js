@@ -70,3 +70,17 @@ test('interop: Python owner, JS member; Python reads the JS vault', async () => 
   const read = JSON.parse(execFileSync('python3', [PEER, 'read', jsDir, c.hex(jsKey)], { encoding: 'utf8' }));
   assert.deepEqual(read.texts, ['hello from js \u{1F44B} \u4ef7\u683c e\u0301', 'reply from python']);
 });
+
+test('interop: JS and Python saving to one vault at once lose nothing', async () => {
+  const d = tmp(); const key = await Vault.newKey();
+  const v = await Vault.open(d, key);
+  const py = peer(['save', d, c.hex(key)]);
+  await py.next();
+  for (let i = 0; i < 20; i++) {
+    v.state.channels[`ch_js${i}`] = { cursor: i };
+    await v.save();
+    await new Promise((ok) => setTimeout(ok, 5));
+  }
+  await py.done;
+  assert.equal(Object.keys((await Vault.open(d, key)).state.channels).length, 40);
+});

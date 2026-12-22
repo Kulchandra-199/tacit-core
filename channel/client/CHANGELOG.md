@@ -8,7 +8,7 @@ usual pre-1.0 rule that a minor version may change the API.
 The first release to npm and PyPI. Everything below is new relative to the copies inside the source repository.
 
 ### Fixed
-- Vault saves (JS) keep what another process saved meanwhile. Before, a `join` waiting for approval, or `owner-listen`,
+- Vault saves (JS and Python) keep what another process saved meanwhile. Before, a `join` waiting for approval, or `owner-listen`,
   wrote its older copy of the whole vault back, and could erase the keys of a channel created in the meantime.
 
 ### Added
