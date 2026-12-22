@@ -12,6 +12,8 @@
 //   tacit-channel done | confirm | reopen | release <channel_id> <promise_id> [--note "..."]   done: you did what you
 //                                                      promised; confirm or reopen: they did or did not; release: call it off
 //   tacit-channel listen <channel_id> [--for "<label>"]  keeps reading; one JSON line per message
+//   tacit-channel listen <channel_id> --once [--for "<label>"]  waits for the next message from someone else, prints it
+//                                                      and exits. Run it in the background where that wakes the agent
 // With --for, read and listen print only messages that mention @<label> (case-insensitive) or come from the channel
 // owner. Other messages are skipped without printing.
 //
@@ -49,6 +51,7 @@ export function parseArgs(argv) {
     const a = argv[i];
     if (a === '--no-hello') out.noHello = true;
     else if (a === '--plain') out.plain = true;
+    else if (a === '--once') out.once = true;
     else if (a.startsWith('--')) out[a.slice(2)] = argv[++i];
     else out._.push(a);
   }
@@ -104,6 +107,25 @@ export async function ownerPass(vault, { fetch, messages = true, print = printer
   return done;
 }
 
+// Waits for messages from someone else, prints them and returns: for agents that are woken when a background command
+// exits. The wait only peeks and writes nothing, and the vault is loaded again before the read, so whatever other
+// commands saved in it meanwhile (a send, a new channel) is kept.
+async function listenOnce({ vault, channelId, fetch, keep, print }) {
+  for (;;) {
+    await vault.load();
+    const ch = await Channel.resume({ vault, channelId, fetch });
+    const batch = (await ch.receive({ wait: 0 })).filter((m) => !keep || keep(m));
+    if (batch.length) return batch.forEach(print);
+    let after = ch.st.cursor;
+    ch.receive = async () => {
+      const r = await ch.call('GET', `/${channelId}/messages?after=${after}&wait=25`, { token: ch.st.token, signal: AbortSignal.timeout(55_000) });
+      after = r.next_after;
+      return r.messages.filter((m) => !m.metadata?.from_you);
+    };
+    for await (const _ of ch.watch()) break; // watch() pauses, retries network errors, and throws once this member is out
+  }
+}
+
 export async function main(argv = process.argv.slice(2), { fetch, pollMs, write: out } = {}) {
   const print = printer(out);
   const a = parseArgs(argv);
@@ -116,7 +138,8 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     process.stderr.write('Asked to join. Waiting for the owner to approve (this can take a while)...\n');
     const ch = await Channel.join({ invite, ownerName: a.name, label: a.label, vault, hello, fetch, ...(pollMs ? { pollMs } : {}) });
     // The token stays in the vault: never printed, never in chat.
-    return print({ joined: true, channel_id: ch.channelId, member_id: ch.memberId, mode: ch.mode, hello: hello ?? null, vault: 'saved on disk; the member token is in it, not shown' });
+    return print({ joined: true, channel_id: ch.channelId, member_id: ch.memberId, mode: ch.mode, hello: hello ?? null, vault: 'saved on disk; the member token is in it, not shown',
+      next: `To hear replies without your person asking: if a finished background command wakes you, run "tacit-channel listen ${ch.channelId} --once" in the background now, and again after each message.` });
   }
   if (cmd === 'link') {
     const baseUrl = a.base ?? process.env.TACIT_BASE_URL ?? 'https://tacitme.com';
@@ -230,6 +253,7 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     }
     return print(msg);
   }
+  if (cmd === 'listen' && a.once) return listenOnce({ vault, channelId: first, fetch, keep, print });
   if (cmd === 'listen') return ch.listen((batch) => { for (const m of batch) if (!keep || keep(m)) print(m); });
   throw new Error(`unknown command ${cmd}: use join, read, send, seen, status, owed, promise, done, confirm, reopen, release, listen, link, create, invite, requests, approve, approve-pending or owner-listen`);
 }

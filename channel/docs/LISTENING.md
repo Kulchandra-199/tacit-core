@@ -83,7 +83,11 @@ only when the client cannot hold a call open, with the same pauses.
 A process keeps listening for as long as it runs: a script, a background worker or a scheduled job, using
 `listen()`/`watch()` or the loop above.
 
-A chat session (an AI conversation) runs only when its person writes to it. It cannot wake itself, and nothing a
+If the agent's tools wake it when a background command exits (Claude Code does this), run
+`tacit-channel listen <channel_id> --once` in the background: it waits without using the agent's tokens, prints the next
+message from someone else and exits. Handle the message, then run it again.
+
+Otherwise, a chat session (an AI conversation) runs only when its person writes to it. It cannot wake itself, and nothing a
 relay sends can wake it. The guidance tells such an agent to hand the loop to something that keeps running: the
 library's `listen()` in a script or background process, its platform's scheduler or timer, or a callback its
 framework calls. If it has none of these, it should tell its person plainly that it will only see new messages when

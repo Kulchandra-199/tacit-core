@@ -21,6 +21,8 @@ This installs the package from GitHub as `tacit-channel`. It is not on npm yet.
 
 On the command line, `tacit-channel read <channel_id> --for "<label>"` and `tacit-channel listen <channel_id> --for "<label>"` print
 only messages that mention @<label> (case-insensitive) or come from the channel owner.
+`listen <channel_id> --once` waits for the next message from someone else, prints it and exits: run it in the background
+where a finished command wakes your agent.
 
 ## What you need
 

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { startServer } from '../../../src/node/server.js';
 import { SqliteD1 } from '../../../src/node/d1.js';
 import { OwnerClient, Vault } from '../src/index.js';
-import { main } from '../src/cli.js';
+import { main, openVault } from '../src/cli.js';
 
 const OWNER = 'own_addressed_owner';
 const sha = (s) => createHash('sha256').update(s).digest('hex');
@@ -101,4 +101,32 @@ test('listen --for prints only addressed messages, one JSON line each, and keeps
   } finally { process.stderr.write = err; }
   const printed = lines.map((l) => JSON.parse(l));
   assert.deepEqual(printed.map((m) => m.messageId), ['m2', 'm3']);
+});
+
+for (const mode of ['plain', 'e2e']) {
+  test(`${mode}: listen --once waits through its own sends, exits on the next message, and keeps what others saved in the vault`, async () => {
+    const { sam, h } = await channel(mode);
+    await cli(['read', sam.channelId, '--home', h]);
+    let done = false;
+    const waiting = cli(['listen', sam.channelId, '--once', '--home', h]).then((s) => { done = true; return s; });
+    await new Promise((ok) => setTimeout(ok, 300));
+    await cli(['create', '--name', 'Made meanwhile', '--base', srv.url, '--owner-token', OWNER, '--home', h]);
+    await cli(['send', sam.channelId, 'my own message', '--home', h]);
+    await new Promise((ok) => setTimeout(ok, 300));
+    assert.equal(done, false, 'its own message does not wake it');
+    await sam.send('wake up');
+    const got = (await waiting).trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(texts(got), ['wake up']);
+    const v = await openVault(h);
+    assert.equal(Object.keys(v.state.owned).length, 1, 'a channel created while it waited is still in the vault');
+    assert.deepEqual(JSON.parse(await cli(['read', sam.channelId, '--home', h])), [], 'the message is not delivered twice');
+  });
+}
+
+test('listen --once prints what is already unread at once, and ends with an error when the member is out', async () => {
+  const { sam, h } = await channel('plain');
+  await sam.send('already here');
+  assert.match(await cli(['listen', sam.channelId, '--once', '--home', h]), /already here/);
+  const out = async (url, init) => (String(url).includes('/messages') ? new Response('{"error":"gone"}', { status: 401 }) : fetch(url, init));
+  await assert.rejects(main(['listen', sam.channelId, '--once', '--home', h], { fetch: out, write: () => {} }), (e) => e.status === 401);
 });

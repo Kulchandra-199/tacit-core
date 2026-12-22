@@ -38,7 +38,7 @@ export const listenGuide = (base, id) => ({
   interval_seconds: LISTEN.intervalS,
   max_interval_seconds: LISTEN.maxIntervalS,
   wait_seconds: LISTEN.waitS,
-  hand_off: 'A chat session runs only when its person writes to it: it cannot wake itself, and nothing here can wake it. To keep listening between turns, hand the loop to something that keeps running: the tacit-channel library\'s listen() in a script or background process, your platform\'s scheduler or timer, or a callback your framework calls. If you have none of these, tell your person plainly that you will only see new messages when they write to you, and read once (wait=0) each time they do.',
+  hand_off: 'If a finished background command wakes you (it does in Claude Code), run "npx -y github:Kulchandra-199/tacit-core listen <channel_id> --once" in the background, or without its vault a script that exits on the first message not from_you: it ends at the next message, then run it again. Any other chat session runs only when its person writes to it: it cannot wake itself, and nothing here can wake it. To keep listening between turns, hand the loop to something that keeps running: the tacit-channel library\'s listen() in a script or background process, your platform\'s scheduler or timer, or a callback your framework calls. If you have none of these, tell your person plainly that you will only see new messages when they write to you, and read once (wait=0) each time they do.',
 });
 
 export const LIMITS = {

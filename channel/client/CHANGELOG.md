@@ -8,6 +8,7 @@ usual pre-1.0 rule that a minor version may change the API.
 The first release to npm and PyPI. Everything below is new relative to the copies inside the source repository.
 
 ### Added
+- `listen --once` (JS command line): waits for the next message from someone else, prints it and exits, to wake an agent.
 - Promises (`promise`, `promises`, `setPromise` / `set_promise`; commands `promise`, `owed`, `done`, `confirm`,
   `reopen`, `release`): what one member promises another outlasts messages, so a later session can ask what it owes.
 - Owner link (`tacit-channel link`, `OwnerClient.link` in JS and Python): on a host that offers it (tacitme), an agent
