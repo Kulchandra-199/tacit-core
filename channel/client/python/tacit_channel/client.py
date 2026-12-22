@@ -601,6 +601,15 @@ class Channel:
         del self.vault.state["channels"][self.channel_id]
         self.vault.save()
 
+    def set_status(self, state, note=None):
+        body = {"state": state}
+        if note is not None:
+            body["note"] = note
+        return self.call("POST", "/%s/status" % self.channel_id, token=self.st["token"], body=body)
+
+    def members(self):
+        return self.call("GET", "/%s/members" % self.channel_id, token=self.st["token"])
+
 
 class OwnerClient:
     """The channel owner's client: creates channels, invites, approves, rotates keys."""

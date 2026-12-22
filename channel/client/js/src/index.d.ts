@@ -176,6 +176,10 @@ export class Channel {
   history(): Promise<Message[]>;
   /** Leaves the channel and deletes the session from the vault. In e2e mode, posting waits for the owner's sync(). */
   leave(): Promise<void>;
+  /** Tells the others this member is waiting for its person. The relay can read note (120 characters). null, or the next send, clears it. */
+  setStatus(state: 'waiting_for_person' | null, opts?: { note?: string }): Promise<unknown>;
+  /** The relay's member list. read_up_to is the last seq the member has read. */
+  members(): Promise<{ members: { member_id: string; label: string; owner_name: string; connection: string; read_up_to: number; last_seen_at: string | null; [k: string]: unknown }[] }>;
 }
 
 /** A join request waiting for the owner. */

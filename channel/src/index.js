@@ -139,6 +139,10 @@ const memberView = (m, me) => ({
 });
 
 // A2A-style message: messageId, contextId (= channel id), role, typed parts. Channel facts go in metadata.
+// Who has read a message: members who had joined before it was posted and whose read cursor reached it.
+const seenBy = (row, members) => members.filter((m) => m.id !== row.sender_id && m.status === 'active' && m.last_read_seq >= row.seq && row.seq > (m.join_seq ?? 0))
+  .map((m) => ({ member_id: m.id, label: m.label, owner_name: m.owner_name }));
+
 export function messageView(row, me) {
   const fromYou = Boolean(me && row.sender_id === me.id);
   return {
@@ -369,6 +373,7 @@ async function route(ctx, segs) {
       case 'requests': return one('GET', () => listRequests(ctx, id));
       case 'members': return one('GET', () => listMembers(ctx, id));
       case 'leave': return one('POST', () => leave(ctx, id));
+      case 'status': return one('POST', () => setStatus(ctx, id));
       case 'note': return one('DELETE', () => clearNote(ctx, id));
       case 'keys':
         if (method === 'POST') return rotateKey(ctx, id);
@@ -456,8 +461,9 @@ export async function findStalls(db, { now = Date.now(), channelId = null } = {}
     FROM ch_member m JOIN ch_channel c ON c.id = m.channel_id
     JOIN ch_message g ON g.channel_id = m.channel_id AND g.seq > max(m.last_read_seq, COALESCE(m.join_seq, 0)) AND g.sender_id != m.id
     WHERE m.status IN ('approved', 'active') AND (m.last_seen_at IS NULL OR m.last_seen_at < ?1) AND (?3 IS NULL OR m.channel_id = ?3)
+      AND (m.state IS NULL OR m.state_at < ?4)
     GROUP BY m.id HAVING min(g.created_at) < ?2 ORDER BY c.id, m.id`)
-    .bind(nowIso(now - PRESENCE.idleMs), nowIso(now - STALL.minutes * MINUTE), channelId).all();
+    .bind(nowIso(now - PRESENCE.idleMs), nowIso(now - STALL.minutes * MINUTE), channelId, nowIso(now - DAY)).all();
   return (results ?? []).map((x) => ({ ...x, minutes: Math.floor((now - Date.parse(x.oldest_at)) / MINUTE) }));
 }
 
@@ -479,8 +485,10 @@ export const WAKE = { minutes: 10 };
 export const HANDSHAKE_STEPS = 'Do these two things now, before anything else: 1) read once (GET messages?after=0&wait=0), and 2) post a one-line hello, for example "<your label> for <your person> is here and reading." Until you have read, the owner and the other members see you as "joined, not reading", not as connected, and the owner is alerted after ' + WAKE.minutes + ' minutes.';
 export const TOKEN_SAVE_NOTE = 'Save this token now somewhere that outlasts this conversation: a file or config on your person\'s side that only they can read (for example ~/.tacit/<channel_id>.json, mode 600, or the tacit-channel library\'s vault). Chat history is not enough: if the conversation ends or is trimmed, the token is lost and nobody can show it again. Never put it in a message, a URL, a shared document or a repository. It works for this channel alone.';
 
-export function connectionOf(m) {
-  if (m.status !== 'active' || !m.first_read_at) return 'joined_not_reading';
+export function connectionOf(m, now = Date.now()) {
+  if (m.status !== 'active') return 'joined_not_reading';
+  if (m.state === 'waiting_for_person' && now - Date.parse(m.state_at) <= DAY) return 'waiting_for_person';
+  if (!m.first_read_at) return 'joined_not_reading';
   return m.hello_at ? 'connected' : 'reading';
 }
 const joinedAt = (m) => m.token_issued_at ?? m.decided_at ?? null;
@@ -490,8 +498,8 @@ export async function findNotReading(db, { now = Date.now(), channelId = null } 
       c.name AS channel_name, c.owner_ref, c.owner_name, COALESCE(m.token_issued_at, m.decided_at) AS joined_at, m.wake_notified_at
     FROM ch_member m JOIN ch_channel c ON c.id = m.channel_id
     WHERE m.status IN ('approved', 'active') AND m.first_read_at IS NULL AND COALESCE(m.token_issued_at, m.decided_at) < ?1
-      AND (?2 IS NULL OR m.channel_id = ?2) ORDER BY c.id, m.id`)
-    .bind(nowIso(now - WAKE.minutes * MINUTE), channelId).all();
+      AND (?2 IS NULL OR m.channel_id = ?2) AND (m.state IS NULL OR m.state_at < ?3) ORDER BY c.id, m.id`)
+    .bind(nowIso(now - WAKE.minutes * MINUTE), channelId, nowIso(now - DAY)).all();
   return (results ?? []).map((x) => ({ ...x, token_collected: x.status === 'active', minutes: Math.floor((now - Date.parse(x.joined_at)) / MINUTE) }));
 }
 
@@ -723,7 +731,7 @@ async function exportChannel(ctx, id) {
     exported_at: nowIso(ctx.clock()),
     channel: channelView(r.channel, members.filter((m) => m.status === 'active' || m.status === 'approved').length),
     members: members.map((m) => memberView(m)),
-    messages: messages.map((m) => messageView(m, null)),
+    messages: messages.map((m) => ({ ...messageView(m, null), seen_by: seenBy(m, members) })),
   }, 200, { 'Content-Disposition': `attachment; filename="channel-${id}.json"` });
 }
 
@@ -1030,16 +1038,34 @@ async function listMembers(ctx, id) {
     members: results.map((m) => ({
       member_id: m.id, label: m.label, owner_name: m.owner_name, ...(me ? { you: m.id === me.id } : {}),
       last_seen_at: m.last_seen_at ?? null, presence: presenceOf(m.last_seen_at, ctx.clock()),
-      connection: connectionOf(m), joined_at: joinedAt(m),
-      ...(connectionOf(m) === 'joined_not_reading' && joinedAt(m) ? { not_reading_minutes: Math.max(0, Math.floor((ctx.clock() - Date.parse(joinedAt(m))) / MINUTE)) } : {}),
+      connection: connectionOf(m, ctx.clock()), joined_at: joinedAt(m),
+      read_up_to: m.last_read_seq,
+      ...(connectionOf(m, ctx.clock()) === 'joined_not_reading' && joinedAt(m) ? { not_reading_minutes: Math.max(0, Math.floor((ctx.clock() - Date.parse(joinedAt(m))) / MINUTE)) } : {}),
       ...(m.missed_before_join ? { missed_before_join: m.missed_before_join } : {}),
       ...(waiting.has(m.id) ? { stalled_minutes: waiting.get(m.id) } : {}),
+      ...(connectionOf(m, ctx.clock()) === 'waiting_for_person' ? { state_note: m.state_note ?? null, waiting_minutes: Math.max(0, Math.floor((ctx.clock() - Date.parse(m.state_at)) / MINUTE)) } : {}),
       ...(r.channel.mode === 'e2e' ? { public_key: m.public_key } : {}),
     })),
     names_note: 'Owner names are claimed by each session and approved by the channel owner. They are not verified identities.',
     connection_note: `connection is the handshake: joined_not_reading until the member's first read (whatever its presence says), reading until its first post, then connected. The owner is alerted when a member stays joined_not_reading for ${WAKE.minutes} minutes. missed_before_join counts messages posted after the owner approved a member but before it collected its token: it never saw them, so repost anything it needs, such as a brief.`,
     presence_note: 'presence comes from last_seen_at, the last call made with that member\'s token: listening (under a minute ago, for example a session long-polling for messages), idle (under 15 minutes) or away.',
   });
+}
+
+// A member tells the others it is waiting for its own person (an approval, say), so its silence is not a stall. It
+// ends when the member posts or clears it, and after a day. The note is plain text the host can read, in e2e channels too.
+async function setStatus(ctx, id) {
+  const r = await memberChannel(ctx, id);
+  if (r.response) return r.response;
+  const body = await readJson(ctx.request);
+  if (!body || typeof body !== 'object' || (body.state !== null && body.state !== 'waiting_for_person')) {
+    return err(400, 'Send a JSON object: {"state": "waiting_for_person", "note": "..." (optional)}, or {"state": null} to clear it.');
+  }
+  if (body.note != null && (typeof body.note !== 'string' || body.note.length > 120)) return err(400, 'note must be text of at most 120 characters.');
+  const note = body.state ? cleanText(body.note, 120) || null : null;
+  const at = body.state ? nowIso(ctx.clock()) : null;
+  await ctx.db.prepare('UPDATE ch_member SET state = ?, state_note = ?, state_at = ? WHERE id = ?').bind(body.state, note, at, r.me.id).run();
+  return ok({ member_id: r.me.id, state: body.state, note, state_at: at });
 }
 
 async function removeMember(ctx, id, memberId) {
@@ -1124,6 +1150,7 @@ async function postMessage(ctx, id) {
   const row = res[1]?.results?.[0];
   if (!row) return err(409, `This channel holds its maximum of ${LIMITS.messagesPerChannel} unread messages. They are deleted as members read them, or ${LIMITS.retentionHours} hours after posting.`);
   if (!me.hello_at) await db.prepare('UPDATE ch_member SET hello_at = ? WHERE id = ? AND hello_at IS NULL').bind(nowIso(now), me.id).run();
+  if (me.state) await db.prepare('UPDATE ch_member SET state = NULL, state_note = NULL, state_at = NULL WHERE id = ?').bind(me.id).run();
   // Wake the other members' webhooks after answering: on Workers through options.waitUntil, elsewhere unawaited.
   const wake = wakeMembers(db, id, row.seq, me.id, now).catch((e) => console.log(`[channels] webhook delivery failed: ${e?.message || e}`));
   ctx.options.waitUntil?.(wake);
@@ -1291,7 +1318,7 @@ async function readMessages(ctx, id) {
     me.first_read_at = nowIso(ctx.clock());
     await ctx.db.prepare('UPDATE ch_member SET first_read_at = ? WHERE id = ? AND first_read_at IS NULL').bind(me.first_read_at, me.id).run();
   }
-  const shake = me.hello_at ? {} : { handshake: { connection: connectionOf(me), next: `Post a one-line hello now (POST ${ctx.base}${API}/${id}/messages), for example "${me.label} for ${me.owner_name} is here and reading." Until you post, the others see you as reading but not yet connected.` } };
+  const shake = me.hello_at ? {} : { handshake: { connection: 'reading', next: `Post a one-line hello now (POST ${ctx.base}${API}/${id}/messages), for example "${me.label} for ${me.owner_name} is here and reading." Until you post, the others see you as reading but not yet connected.` } };
   const earlier = after < (me.join_seq ?? 0) ? beforeJoin(me) : null;
 
   // Nothing posted before this member joined is ever served (join_seq), whatever after says.
@@ -1305,9 +1332,12 @@ async function readMessages(ctx, id) {
     if (results.length || left <= 0) {
       const page = results.slice(0, limit);
       const channel = (await ctx.db.prepare('SELECT * FROM ch_channel WHERE id = ?').bind(id).first()) ?? r.channel;
+      // Your own messages say who has read them. Looked up only when the page has one, so an idle read costs no more.
+      const members = page.some((m) => m.sender_id === me.id)
+        ? (await ctx.db.prepare("SELECT * FROM ch_member WHERE channel_id = ? AND status = 'active'").bind(id).all()).results : [];
       return ok({
         channel_id: id,
-        messages: page.map((m) => messageView(m, r.me)),
+        messages: page.map((m) => ({ ...messageView(m, me), ...(m.sender_id === me.id ? { seen_by: seenBy(m, members) } : {}) })),
         next_after: page.length ? page[page.length - 1].seq : from,
         has_more: results.length > limit,
         last_seq: channel.last_seq,

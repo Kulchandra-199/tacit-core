@@ -76,7 +76,7 @@ test('node server: migrations apply once and survive a restart on the same SQLit
     const res = await fetch(`${again.url}/hub/v1/channels/${c.json.channel.channel_id}`, { headers: { authorization: `Bearer ${OWNER}` } });
     assert.equal(res.status, 200);
     const names = again.db.db.prepare('SELECT name FROM ch_schema_migrations ORDER BY name').all().map((r) => r.name);
-    assert.deepEqual(names, ['0001_channels.sql', '0002_channels_v2.sql', '0003_channels_join_seq.sql', '0004_channels_presence.sql', '0005_channels_open_guardrails.sql', '0006_channels_webhook.sql', '0007_channels_stall.sql', '0008_channels_template.sql', '0009_channels_wake.sql', '0010_channels_approve_intent.sql', '0011_channels_create_id.sql']);
+    assert.deepEqual(names, ['0001_channels.sql', '0002_channels_v2.sql', '0003_channels_join_seq.sql', '0004_channels_presence.sql', '0005_channels_open_guardrails.sql', '0006_channels_webhook.sql', '0007_channels_stall.sql', '0008_channels_template.sql', '0009_channels_wake.sql', '0010_channels_approve_intent.sql', '0011_channels_create_id.sql', '0012_channels_seen.sql']);
   } finally { await again.close(); rmSync(s.dir, { recursive: true, force: true }); }
   assert.ok(file);
 });

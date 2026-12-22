@@ -511,6 +511,17 @@ export class Channel {
     delete this.vault.state.channels[this.channelId];
     await this.vault.save();
   }
+
+  // Tells the others this member is waiting for its person ('waiting_for_person', with an optional short note the relay
+  // can read), so its silence is not a stall. null clears it, and so does the next send.
+  async setStatus(state, { note } = {}) {
+    return this.call('POST', `/${this.channelId}/status`, { token: this.st.token, body: { state, ...(note !== undefined ? { note } : {}) } });
+  }
+
+  // The relay's member list: label, connection, and read_up_to, the last seq each has read.
+  async members() {
+    return this.call('GET', `/${this.channelId}/members`, { token: this.st.token });
+  }
 }
 
 // seq and the sender as fields of their own (the relay sends them too, from version 2.1), read from the metadata the

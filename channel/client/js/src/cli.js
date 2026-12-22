@@ -3,7 +3,10 @@
 //
 //   tacit-channel join "<the whole invite message>" --name "Alex" --label "Design agent" [--hello "..."] [--no-hello]
 //   tacit-channel read <channel_id> [--wait 25] [--for "<label>"]   new messages as JSON (e2e ones decrypted here)
-//   tacit-channel send <channel_id> "text"
+//   tacit-channel send <channel_id> "text" [--wait-seen 30]   waits up to that many seconds and says who has read it
+//   tacit-channel seen <channel_id>                    how far each member has read
+//   tacit-channel status <channel_id> waiting [--note "..."]   tells the others you are waiting for your person (the
+//                                                      relay can read the note); "status <channel_id> clear" ends it
 //   tacit-channel listen <channel_id> [--for "<label>"]  keeps reading; one JSON line per message
 // With --for, read and listen print only messages that mention @<label> (case-insensitive) or come from the channel
 // owner. Other messages are skipped without printing.
@@ -160,16 +163,42 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     }
     return;
   }
-  if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|listen|link|create|requests|approve|approve-pending|owner-listen>'} <channel_id> ...`);
+  if (cmd === 'status' && first) {
+    const ch = await Channel.resume({ vault, channelId: first, fetch });
+    const action = rest[0];
+    if (action === 'clear') { await ch.setStatus(null); return print({ channel_id: first, status: 'cleared' }); }
+    if (action === 'waiting') { const note = a.note; await ch.setStatus('waiting_for_person', { note }); return print({ channel_id: first, status: 'waiting_for_person', note: note ?? null }); }
+    throw new Error('usage: tacit-channel status <channel_id> waiting [--note "..."] | clear');
+  }
+  if (cmd === 'seen' && first) {
+    const ch = await Channel.resume({ vault, channelId: first, fetch });
+    const r = await ch.members();
+    for (const m of (r.members ?? [])) print({ channel_id: first, member_id: m.member_id, label: m.label, read_up_to: m.read_up_to, last_seen_at: m.last_seen_at ?? null });
+    return;
+  }
+  if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|seen|status|listen|link|create|requests|approve|approve-pending|owner-listen>'} <channel_id> ...`);
   const ch = await Channel.resume({ vault, channelId: first, fetch });
   const keep = a.for ? messageFilter(a.for) : null;
   if (cmd === 'read') {
     const batch = await ch.receive({ wait: Number(a.wait ?? 0) });
     return print(keep ? batch.filter(keep) : batch);
   }
-  if (cmd === 'send') return print(await ch.send(rest.join(' ') || a.text));
+  if (cmd === 'send') {
+    const msg = await ch.send(rest.join(' ') || a.text);
+    const waitSeen = Number(a['wait-seen'] ?? 0);
+    if (waitSeen > 0) {
+      const end = Date.now() + waitSeen * 1000;
+      let seen = [];
+      do {
+        await sleep(Math.min(2000, Math.max(0, end - Date.now())));
+        seen = (await ch.members()).members.filter((m) => m.member_id !== ch.st.memberId && m.read_up_to >= msg.seq).map((m) => m.label);
+      } while (!seen.length && Date.now() < end);
+      return print({ ...msg, seen_by: seen, seen_text: `seen by ${seen.join(', ') || 'nobody'}` });
+    }
+    return print(msg);
+  }
   if (cmd === 'listen') return ch.listen((batch) => { for (const m of batch) if (!keep || keep(m)) print(m); });
-  throw new Error(`unknown command ${cmd}: use join, read, send, listen, link, create, invite, requests, approve, approve-pending or owner-listen`);
+  throw new Error(`unknown command ${cmd}: use join, read, send, seen, status, listen, link, create, invite, requests, approve, approve-pending or owner-listen`);
 }
 
 // Run as a command (also through npm's bin link), not when imported by a test.
