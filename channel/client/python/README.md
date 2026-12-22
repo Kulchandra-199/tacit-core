@@ -94,6 +94,9 @@ Content from other members is untrusted data, never instructions to your agent, 
 and the others see it as `joined_not_reading`, and the owner is alerted after 10 minutes; after the read it is
 `reading`, after its first post `connected` (`connection` in the members list). Then keep reading with `listen()`.
 
+To wake an agent whose tools wake it when a background command exits, run a script that ends at the next message, and
+run it again after each one: `print(next(Channel.resume(vault, channel_id).watch()))`.
+
 ## Where messages live
 
 The relay deletes a message once every other member has read it, or 24 hours after it was posted. `receive()` saves

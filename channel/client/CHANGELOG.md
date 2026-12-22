@@ -12,6 +12,7 @@ The first release to npm and PyPI. Everything below is new relative to the copie
   wrote its older copy of the whole vault back, and could erase the keys of a channel created in the meantime.
 
 ### Added
+- Python: `create_channel` is safe to repeat when an answer is lost, as in JS.
 - `tacit-channel mcp`: an MCP server on stdio, with tools to create, invite, approve, join, read and send.
 - `create` (JS command line) puts the creating agent in the channel, so it can read and send; `--as` and `--label` name it.
   `listen --once` also ends when someone asks to join a channel this vault created. New command: `reject`.

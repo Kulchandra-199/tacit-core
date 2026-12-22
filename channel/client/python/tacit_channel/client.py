@@ -13,6 +13,7 @@ import base64
 import http.client
 import json
 import math
+import os
 import re
 import socket
 import time
@@ -708,17 +709,39 @@ class OwnerClient:
             out.append(dict(base, parts=p["parts"], metadata=meta))
         return out
 
-    def create_channel(self, name, topic=None, label=None, mode="e2e"):
-        box = c.box_keypair() if (label and mode == "e2e") else None
-        body = {"name": name, "mode": mode}
+    def create_channel(self, name, topic=None, label=None, mode="e2e", tries=3, retry_s=2.0):
+        """Safe to repeat: a create_id, saved in the vault first, gets the same channel back when an answer is lost. Tried
+        up to tries times on a network error; a create that still fails is resumed by calling this again."""
+        pend = self.vault.state.setdefault("pendingCreates", {})
+        key = json.dumps([self.base_url, name, mode, label])
+        p = pend.get(key)
+        if p is None:
+            pk, sk = c.box_keypair() if (label and mode == "e2e") else (None, None)
+            p = pend[key] = {"createId": c.b64(os.urandom(24)), "boxPk": pk and c.b64(pk), "boxSk": sk and c.b64(sk)}
+            self.vault.save()
+        box = (c.unb64(p["boxPk"], 32), c.unb64(p["boxSk"], 32)) if p["boxPk"] else None
+        body = {"name": name, "mode": mode, "create_id": p["createId"]}
         if topic:
             body["topic"] = topic
         if label:
             body["label"] = label
         if box:
             body["public_key"] = c.b64(box[0])
-        r = self._req("POST", "", body)
-        cid = r["channel"]["channel_id"]
+        for i in range(1, tries + 1):
+            try:
+                r = self._req("POST", "", body)
+                cid = r["channel"]["channel_id"]
+                break
+            except ChannelError as e:
+                if e.status < 500:  # refused, so nothing was made; a 5xx may hide a create that worked
+                    del pend[key]
+                    self.vault.save()
+                raise
+            except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError):  # no answer, or one cut off
+                if i == tries:
+                    raise
+                time.sleep(retry_s * i)
+        del pend[key]
         owned = {"baseUrl": self.base_url, "mode": mode, "epoch": 0, "keys": {}, "members": {}, "invites": {}}
         self.vault.state["owned"][cid] = owned
         # Made without an account: keep the relay's owner token in the vault and use it from now on.

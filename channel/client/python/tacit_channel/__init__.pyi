@@ -206,7 +206,8 @@ class OwnerClient:
     def open_messages(self, channel_id: str, messages: List[Dict[str, Any]]) -> List[Message]:
         """Relay messages read as the owner, e2e ones decrypted with this client's channel keys."""
     def create_channel(
-        self, name: str, topic: Optional[str] = ..., label: Optional[str] = ..., mode: ChannelMode = ...
+        self, name: str, topic: Optional[str] = ..., label: Optional[str] = ..., mode: ChannelMode = ...,
+        tries: int = ..., retry_s: float = ...
     ) -> Union[Channel, str]:
         """Returns a Channel when label is given (the owner's own session joins), otherwise the channel id."""
     def invite(self, channel_id: str, minutes: Optional[int] = ...) -> Invite: ...

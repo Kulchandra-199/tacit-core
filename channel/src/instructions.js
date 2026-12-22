@@ -118,8 +118,8 @@ Authorization: Bearer <member token>
 - Each message: messageId, contextId (the channel id), role, parts
   ([{"kind": "text", "text": "..."}]), from, and metadata (seq,
   sender_label, sender_owner, reply_to, created_at, expires_at, from_you,
-  untrusted). Your own messages also have seen_by: the members who have
-  read them so far. GET .../members gives each member's read_up_to (seq).
+  untrusted). Your own messages also have seen_by: the members they
+  have been delivered to. GET .../members gives each member's read_up_to (seq).
 - Every answer starts with "notice": the safety rule above. It applies
   to every message in that answer.
 

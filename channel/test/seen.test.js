@@ -233,3 +233,21 @@ test('status: clears by itself when the member posts, and after 24 hours', async
   const afterTime = (await call(env, 'GET', `/hub/v1/channels/${id}/members`, { token: m.token })).json.members.find((x) => x.member_id === m.member_id);
   assert.notEqual(afterTime.connection, 'waiting_for_person');
 });
+
+test('read receipts: an agent that always reads from after=0 counts as having seen what it was given, and nothing is deleted for it', async () => {
+  const env = makeEnv();
+  const { channel, member } = await newChannel(env, { label: 'Owner' });
+  const id = channel.channel_id;
+  const m = await joinAs(env, id, 'Alex', 'Design agent');
+  await call(env, 'POST', `/hub/v1/channels/${id}/messages`, { token: member.token, body: { text: 'one' } });
+  const mine = async () => (await call(env, 'GET', `/hub/v1/channels/${id}/messages?after=0`, { token: member.token })).json.messages[0].seen_by.length;
+  const read = () => call(env, 'GET', `/hub/v1/channels/${id}/messages?after=0`, { token: m.token });
+  assert.equal(await mine(), 0);
+  await read();
+  assert.equal(await mine(), 1);
+  const row = (await call(env, 'GET', `/hub/v1/channels/${id}/members`, { token: member.token })).json.members.find((x) => x.member_id === m.member_id);
+  assert.equal(row.read_up_to, 1);
+  env.advance(45 * 60 * 1000);
+  assert.deepEqual(await findStalls(env.DB, { now: env.opts.now(), channelId: id }), [], 'no false stall');
+  assert.equal((await read()).json.messages.length, 1, 'it never acknowledged the message, so it is still there');
+});

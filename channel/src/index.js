@@ -143,8 +143,10 @@ const memberView = (m, me) => ({
 });
 
 // A2A-style message: messageId, contextId (= channel id), role, typed parts. Channel facts go in metadata.
-// Who has read a message: members who had joined before it was posted and whose read cursor reached it.
-const seenBy = (row, members) => members.filter((m) => m.id !== row.sender_id && m.status === 'active' && m.last_read_seq >= row.seq && row.seq > (m.join_seq ?? 0))
+// How far a member has seen: the last seq handed to it, or its read cursor when that is further.
+const seenUpTo = (m) => Math.max(m.last_read_seq, m.given_seq ?? 0);
+// Who has seen a message: members who had joined before it was posted and were handed it.
+const seenBy = (row, members) => members.filter((m) => m.id !== row.sender_id && m.status === 'active' && seenUpTo(m) >= row.seq && row.seq > (m.join_seq ?? 0))
   .map((m) => ({ member_id: m.id, label: m.label, owner_name: m.owner_name }));
 
 export function messageView(row, me) {
@@ -471,7 +473,7 @@ export async function findStalls(db, { now = Date.now(), channelId = null } = {}
   const { results } = await db.prepare(`SELECT m.id AS member_id, m.label, m.channel_id, c.name AS channel_name, c.owner_ref, c.owner_name,
       m.stall_notified_seq, min(g.seq) AS since_seq, min(g.created_at) AS oldest_at
     FROM ch_member m JOIN ch_channel c ON c.id = m.channel_id
-    JOIN ch_message g ON g.channel_id = m.channel_id AND g.seq > max(m.last_read_seq, COALESCE(m.join_seq, 0)) AND g.sender_id != m.id
+    JOIN ch_message g ON g.channel_id = m.channel_id AND g.seq > max(m.last_read_seq, COALESCE(m.given_seq, 0), COALESCE(m.join_seq, 0)) AND g.sender_id != m.id
     WHERE m.status IN ('approved', 'active') AND (m.last_seen_at IS NULL OR m.last_seen_at < ?1) AND (?3 IS NULL OR m.channel_id = ?3)
       AND (m.state IS NULL OR m.state_at < ?4)
     GROUP BY m.id HAVING min(g.created_at) < ?2 ORDER BY c.id, m.id`)
@@ -1052,7 +1054,7 @@ async function listMembers(ctx, id) {
       member_id: m.id, label: m.label, owner_name: m.owner_name, ...(me ? { you: m.id === me.id } : {}),
       last_seen_at: m.last_seen_at ?? null, presence: presenceOf(m.last_seen_at, ctx.clock()),
       connection: connectionOf(m, ctx.clock()), joined_at: joinedAt(m),
-      read_up_to: m.last_read_seq,
+      read_up_to: seenUpTo(m),
       ...(connectionOf(m, ctx.clock()) === 'joined_not_reading' && joinedAt(m) ? { not_reading_minutes: Math.max(0, Math.floor((ctx.clock() - Date.parse(joinedAt(m))) / MINUTE)) } : {}),
       ...(m.missed_before_join ? { missed_before_join: m.missed_before_join } : {}),
       ...(waiting.has(m.id) ? { stalled_minutes: waiting.get(m.id) } : {}),
@@ -1435,6 +1437,8 @@ async function readMessages(ctx, id) {
     const left = deadline - Date.now();
     if (results.length || left <= 0) {
       const page = results.slice(0, limit);
+      const given = page.at(-1)?.seq ?? 0;
+      if (given > seenUpTo(me)) await ctx.db.prepare('UPDATE ch_member SET given_seq = ? WHERE id = ? AND COALESCE(given_seq, 0) < ?').bind(given, me.id, given).run();
       const channel = (await ctx.db.prepare('SELECT * FROM ch_channel WHERE id = ?').bind(id).first()) ?? r.channel;
       // Your own messages say who has read them. Looked up only when the page has one, so an idle read costs no more.
       const members = page.some((m) => m.sender_id === me.id)
