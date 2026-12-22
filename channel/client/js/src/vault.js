@@ -9,6 +9,23 @@
 
 import { ready, sealRecord, openRecord, newVaultKey } from './crypto.js';
 
+const isMap = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+// What to write: the state on disk with only this vault's own changes since base put on top, field by field. Another
+// process (a join waiting for approval, owner-listen, an MCP server) may have saved a channel or a new key meanwhile.
+function merge(base, ours, disk) {
+  const out = { ...disk };
+  for (const k of new Set([...Object.keys(base), ...Object.keys(ours)])) {
+    if (same(base[k], ours[k])) continue;
+    if (ours[k] === undefined) delete out[k];
+    else out[k] = isMap(ours[k]) && isMap(disk[k]) ? merge(isMap(base[k]) ? base[k] : {}, ours[k], disk[k]) : ours[k];
+  }
+  return out;
+}
+
+const LOCK_STALE_MS = 10_000; // a save takes milliseconds: a lock this old was left by a process that died
+
 export class Vault {
   constructor(key, store) {
     if (!(key instanceof Uint8Array) || key.length !== 32) throw new Error('the vault key must be 32 bytes');
@@ -41,6 +58,17 @@ export class Vault {
           throw e;
         }
       },
+      // One save at a time across processes: mkdir fails while another holds the lock.
+      async locked(fn) {
+        const lock = file('state.lock');
+        for (;;) {
+          try { await fs.mkdir(lock); break; } catch (e) { if (e.code !== 'EEXIST') throw e; }
+          const held = await fs.stat(lock).catch(() => null);
+          if (held && Date.now() - held.mtimeMs > LOCK_STALE_MS) await fs.rmdir(lock).catch(() => {});
+          await new Promise((ok) => setTimeout(ok, 10));
+        }
+        try { return await fn(); } finally { await fs.rmdir(lock).catch(() => {}); }
+      },
       async appendHistory(line) { await fs.appendFile(file('history.enc.jsonl'), line + '\n', { mode: 0o600 }); },
       async readHistory() { try { return await fs.readFile(file('history.enc.jsonl'), 'utf8'); } catch (e) { if (e.code === 'ENOENT') return ''; throw e; } },
     };
@@ -61,17 +89,26 @@ export class Vault {
     if (text) this.state = openRecord(this.key, JSON.parse(text)); // throws on a wrong key or a changed file
     this.state.channels ??= {};
     this.state.owned ??= {};
+    this.base = structuredClone(this.state); // the state as last read or saved here, to tell this vault's changes apart
     return this;
   }
 
   // Saves run one at a time per vault, in call order: two listeners, or a watcher and a send, may save at once, and
   // overlapping writes must never leave state.enc unreadable (it holds every member token and key). Each save seals
   // the state as it is when its turn comes, so the last save always writes the latest state. A failed save rejects
-  // its own caller only; the next one still runs.
+  // its own caller only; the next one still runs. On disk, other processes' changes are kept (merge).
   save() {
-    const run = this._saves.then(() => this.store.writeState(JSON.stringify(sealRecord(this.key, this.state))));
+    const run = this._saves.then(() => (this.store.locked ? this.store.locked(() => this._write()) : this._write()));
     this._saves = run.catch(() => {});
     return run;
+  }
+
+  async _write() {
+    const text = this.store.locked ? await this.store.readState() : null;
+    const ours = structuredClone(this.state);
+    const next = text ? merge(this.base, ours, openRecord(this.key, JSON.parse(text))) : ours;
+    await this.store.writeState(JSON.stringify(sealRecord(this.key, next)));
+    this.base = ours;
   }
 
   async append(entry) { await this.store.appendHistory(JSON.stringify(sealRecord(this.key, entry))); }

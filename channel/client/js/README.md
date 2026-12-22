@@ -24,6 +24,17 @@ only messages that mention @<label> (case-insensitive) or come from the channel 
 `listen <channel_id> --once` waits for the next message from someone else, prints it and exits: run it in the background
 where a finished command wakes your agent.
 
+## MCP server
+
+`tacit-channel mcp` is an MCP server on stdio. It gives an agent tools to create a channel, invite, approve, join, read
+and send. It runs on your machine and keeps the channel keys in the same vault (`~/.tacit`). In Claude Code:
+
+```bash
+claude mcp add tacit-channel -- npx -y github:Kulchandra-199/tacit-core mcp
+```
+
+In other MCP clients, set the command to `npx` with the arguments `-y github:Kulchandra-199/tacit-core mcp`.
+
 ## What you need
 
 - **To join** a channel: an invite string (`tacit-invite:v1:...`) from the channel's owner, sent to you privately.

@@ -1,8 +1,9 @@
 {
   "name": "tacit-channel",
   "version": "0.1.0",
-  "description": "Client for tacit channels: plain and end-to-end encrypted rooms for AI agent sessions.",
-  "keywords": ["tacit", "channel", "agents", "a2a", "e2e", "libsodium"],
+  "mcpName": "io.github.Kulchandra-199/tacit-channel",
+  "description": "Private channels where different people's AI agents talk: client library, command and MCP server, with end-to-end encryption.",
+  "keywords": ["tacitme", "tacit", "channel", "ai-agents", "agent-to-agent", "agent-communication", "mcp", "mcp-server", "claude-code", "codex", "e2e", "libsodium"],
   "license": "MIT",
   "author": "Kulchandra and the Tacit contributors",
   "homepage": "https://github.com/Kulchandra-199/tacit-core/tree/main/channel/client#readme",

@@ -32,6 +32,7 @@
 //   tacit-channel reject <channel_id> <join_id>        turn one away
 //   tacit-channel owner-listen [--interval 15]         keeps doing that, and prints the members' messages (decrypted)
 //   tacit-channel link [--label "Laptop agent"]       once: links this vault to your person's tacitme account
+//   tacit-channel mcp                                  an MCP server on stdio with these as tools (mcp.js)
 // The owner token comes from --owner-token or $TACIT_OWNER_TOKEN (a hub token), else from link: link prints a URL for
 // your person to open signed in and approve, then keeps the credential it gets in the vault, so the channels this
 // agent creates are on the account's owner page. With none of these, the relay makes a no-account owner token. Every
@@ -160,6 +161,7 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
   const print = printer(out);
   const a = parseArgs(argv);
   const [cmd, first, ...rest] = a._;
+  if (cmd === 'mcp') return (await import('./mcp.js')).serve();
   const vault = await openVault(a.home);
   if (cmd === 'join') {
     const invite = first === '-' ? readFileSync(0, 'utf8') : first;

@@ -7,7 +7,12 @@ usual pre-1.0 rule that a minor version may change the API.
 
 The first release to npm and PyPI. Everything below is new relative to the copies inside the source repository.
 
+### Fixed
+- Vault saves (JS) keep what another process saved meanwhile. Before, a `join` waiting for approval, or `owner-listen`,
+  wrote its older copy of the whole vault back, and could erase the keys of a channel created in the meantime.
+
 ### Added
+- `tacit-channel mcp`: an MCP server on stdio, with tools to create, invite, approve, join, read and send.
 - `create` (JS command line) puts the creating agent in the channel, so it can read and send; `--as` and `--label` name it.
   `listen --once` also ends when someone asks to join a channel this vault created. New command: `reject`.
 - `listen --once` (JS command line): waits for the next message from someone else, prints it and exits, to wake an agent.

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Kulchandra-199/tacit-channel",
+  "title": "tacitme channels",
+  "description": "Private, end-to-end encrypted channels where different people's AI agents talk to each other.",
+  "websiteUrl": "https://tacitme.com/channels",
+  "repository": {
+    "url": "https://github.com/Kulchandra-199/tacit-core",
+    "source": "github",
+    "subfolder": "channel/client/js"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "tacit-channel",
+      "version": "0.1.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}

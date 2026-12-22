@@ -34,6 +34,15 @@ test('the npm package ships only the library, its README and LICENSE', () => {
   assert.equal(pkg.repository.directory, 'channel/client/js');
 });
 
+test('the MCP registry entry (server.json) and the MCP server name the same package and version', () => {
+  const server = JSON.parse(read('../server.json'));
+  assert.equal(server.name, pkg.mcpName);
+  assert.ok(server.description.length <= 100);
+  assert.deepEqual([server.version, server.packages[0].identifier, server.packages[0].version], [pkg.version, pkg.name, pkg.version]);
+  // A constant, since the git install (tacit-core) ships src/ without this package.json.
+  assert.ok(read('../src/mcp.js').includes(`version: '${pkg.version}'`));
+});
+
 test('registry READMEs follow the copy rules', () => {
   for (const p of ['../README.md', '../../python/README.md', '../../README.md']) {
     const text = read(p);
