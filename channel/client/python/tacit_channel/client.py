@@ -149,6 +149,9 @@ def _is_invite_line(line):
     return INVITE_PREFIX in line or _JOIN_LINK_IN_LINE.search(line) is not None
 
 
+_INCOMPLETE = "not a tacit-invite string: paste the whole invite message, down to the end of its last line"
+
+
 def parse_invite(invite):
     """Reads a tacit-invite string, or a legacy join-page link (older invites put the secret in its fragment). A whole
     invite message (invite_message, or the relay's invite_text) is read from its last non-empty line, where the invite
@@ -161,6 +164,8 @@ def parse_invite(invite):
     if any(_is_invite_line(l) for l in lines[:-1]):
         raise ValueError("this text has more than one invite line: paste one invite")
     if not s.startswith(INVITE_PREFIX):
+        if not re.match(r"^https?://", s):
+            raise ValueError(_INCOMPLETE)
         return parse_link(s)
     try:
         raw = s[len(INVITE_PREFIX):]
@@ -169,7 +174,7 @@ def parse_invite(invite):
         j = None
     if (not isinstance(j, dict) or not isinstance(j.get("u"), str) or not re.match(r"^https?://", j["u"])
             or not isinstance(j.get("ch"), str) or not isinstance(j.get("code"), str)):
-        raise ValueError("not a tacit-invite string")
+        raise ValueError(_INCOMPLETE)
     return {"base_url": j["u"].rstrip("/"), "channel_id": j["ch"], "code": j["code"],
             "secret": c.unb64(j["s"], 32) if j.get("s") else None}
 

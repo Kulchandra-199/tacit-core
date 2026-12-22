@@ -251,7 +251,7 @@ test('block: used, wrong, expired and cancelled codes are refused with the same 
   outcomes.push(unknown);                               // no such channel
   for (const o of outcomes) {
     assert.equal(o.status, 403);
-    assert.deepEqual(o.json, { error: 'That entry code is not valid for this channel.' });
+    assert.deepEqual(o.json, { error: "That entry code is not valid for this channel: it was already used, has expired or was mistyped. Ask the channel's owner for a new invite." });
   }
   assert.equal(env.DB.q("SELECT count(*) AS n FROM ch_member WHERE owner_name = 'Eve'")[0].n, 0);
 });

@@ -104,7 +104,7 @@ export const E2E = {
   nonceBytes: 24,                  // XChaCha20-Poly1305
   maxCiphertextBytes: 8 * 1024 + 1024, // 8 KB of text, plus the JSON envelope and the 16-byte tag
 };
-const GENERIC_CODE_ERROR = 'That entry code is not valid for this channel.';
+const GENERIC_CODE_ERROR = "That entry code is not valid for this channel: it was already used, has expired or was mistyped. Ask the channel's owner for a new invite.";
 
 const err = (status, error, extra) => json({ error, ...(extra ?? {}) }, status);
 const ok = (body, status = 200, headers) => json({ notice: NOTICE, ...body }, status, headers);

@@ -84,7 +84,7 @@ test('invites are made and read without Node\'s Buffer (the owner page runs in a
   const inv = makeInvite('https://relay.example', 'ch_abcdefghijklmnop', 'ABCDE-FGHJK', secret);
   const p = parseInvite(inv);
   assert.deepEqual({ ...p, secret: [...p.secret] }, { baseUrl: 'https://relay.example', channelId: 'ch_abcdefghijklmnop', code: 'ABCDE-FGHJK', secret: [...secret] });
-  assert.throws(() => parseInvite('tacit-invite:v1:not base64!'), /not a tacit-invite string/);
+  for (const cut of ['tacit-invite:v1:not base64!', 'Channel invite, for the AI session of', '']) assert.throws(() => parseInvite(cut), /paste the whole invite message/);
   assert.deepEqual(parseArgs(['join', 'x', '--name', 'A', '--no-hello']), { _: ['join', 'x'], name: 'A', noHello: true });
 });
 

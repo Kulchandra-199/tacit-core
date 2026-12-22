@@ -120,11 +120,15 @@ export function parseInvite(invite) {
   const lines = String(invite ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const s = lines.at(-1) ?? '';
   if (lines.slice(0, -1).some(isInviteLine)) throw new Error('this text has more than one invite line: paste one invite');
-  if (!s.startsWith(INVITE_PREFIX)) return parseLink(s);
+  const incomplete = () => new Error('not a tacit-invite string: paste the whole invite message, down to the end of its last line');
+  if (!s.startsWith(INVITE_PREFIX)) {
+    if (!URL.canParse(s)) throw incomplete();
+    return parseLink(s);
+  }
   let j;
   try { j = JSON.parse(b64urlToText(s.slice(INVITE_PREFIX.length))); } catch { j = null; }
   if (!j || typeof j.u !== 'string' || !/^https?:\/\//.test(j.u) || typeof j.ch !== 'string' || typeof j.code !== 'string') {
-    throw new Error('not a tacit-invite string');
+    throw incomplete();
   }
   return { baseUrl: j.u.replace(/\/+$/, ''), channelId: j.ch, code: j.code, secret: j.s ? c.unb64(j.s, 32) : null };
 }
