@@ -8,6 +8,8 @@ usual pre-1.0 rule that a minor version may change the API.
 The first release to npm and PyPI. Everything below is new relative to the copies inside the source repository.
 
 ### Added
+- `create` (JS command line) puts the creating agent in the channel, so it can read and send; `--as` and `--label` name it.
+  `listen --once` also ends when someone asks to join a channel this vault created. New command: `reject`.
 - `listen --once` (JS command line): waits for the next message from someone else, prints it and exits, to wake an agent.
 - Promises (`promise`, `promises`, `setPromise` / `set_promise`; commands `promise`, `owed`, `done`, `confirm`,
   `reopen`, `release`): what one member promises another outlasts messages, so a later session can ask what it owes.

@@ -248,8 +248,8 @@ export class OwnerClient {
   }): Promise<{ expiresAt: string }>;
   readonly baseUrl: string;
   /** With a label, the owner's own session joins at once and a Channel is returned. Default mode "e2e". */
-  createChannel(opts: { name: string; topic?: string; label: string; mode?: ChannelMode; tries?: number; retryMs?: number }): Promise<Channel>;
-  createChannel(opts: { name: string; topic?: string; label?: undefined; mode?: ChannelMode; tries?: number; retryMs?: number }): Promise<{ channelId: string }>;
+  createChannel(opts: { name: string; topic?: string; label: string; ownerName?: string; mode?: ChannelMode; tries?: number; retryMs?: number }): Promise<Channel>;
+  createChannel(opts: { name: string; topic?: string; label?: undefined; ownerName?: string; mode?: ChannelMode; tries?: number; retryMs?: number }): Promise<{ channelId: string }>;
   /** A single-use invite. minutes: lifetime, 10 to 1440 (default 60). */
   invite(channelId: string, opts?: { minutes?: number }): Promise<Invite>;
   pending(channelId: string): Promise<JoinRequest[]>;

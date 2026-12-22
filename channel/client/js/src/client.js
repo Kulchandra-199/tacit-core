@@ -617,12 +617,13 @@ export class OwnerClient {
     });
   }
 
-  // Creates a channel. With a label, the owner's own session joins at once and is returned as a Channel.
+  // Creates a channel. With a label, the owner's own session joins at once and is returned as a Channel. ownerName is
+  // the person's name the others see, for a channel made without an account (with one, the account's name is used).
   // A create_id, saved in the vault before sending, makes the create safe to repeat: when the answer is lost on the way
   // back (a proxy drops it, say), sending it again gets the same channel and fresh tokens, not a second channel. It is
   // tried up to tries times on a network error; a create that still fails stays pending in the vault, and calling
   // createChannel again with the same name resumes it.
-  async createChannel({ name, topic, label, mode = 'e2e', tries = 3, retryMs = 2000 }) {
+  async createChannel({ name, topic, label, ownerName, mode = 'e2e', tries = 3, retryMs = 2000 }) {
     await c.ready();
     const pend = (this.vault.state.pendingCreates ??= {});
     const key = JSON.stringify([this.baseUrl, name, mode, label ?? null]);
@@ -633,7 +634,7 @@ export class OwnerClient {
       await this.vault.save();
     }
     const box = p.boxPk ? { publicKey: c.unb64(p.boxPk, 32), privateKey: c.unb64(p.boxSk, 32) } : null;
-    const body = { name, topic, mode, create_id: p.createId, ...(label ? { label } : {}), ...(box ? { public_key: p.boxPk } : {}) };
+    const body = { name, topic, mode, create_id: p.createId, ...(label ? { label } : {}), ...(ownerName ? { owner_name: ownerName } : {}), ...(box ? { public_key: p.boxPk } : {}) };
     let r;
     for (let i = 1; ; i++) {
       try {
