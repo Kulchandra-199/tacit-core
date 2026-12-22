@@ -9,16 +9,20 @@ const shell = (title, body, script = '') => `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex"><title>${esc(title)}</title>
 <style>
-:root{color-scheme:light dark;--fg:#1d1d1f;--bg:#fff;--muted:#666;--line:#ddd;--warn:#fff4d6}
-@media (prefers-color-scheme:dark){:root{--fg:#eee;--bg:#161616;--muted:#aaa;--line:#333;--warn:#3a3000}}
-body{font:16px/1.5 system-ui,sans-serif;color:var(--fg);background:var(--bg);max-width:760px;margin:0 auto;padding:16px}
-h1{font-size:1.4em}h2{font-size:1.1em;margin-top:1.6em}.muted{color:var(--muted)}
-.warn{background:var(--warn);padding:10px 12px;border-radius:6px}
-input,textarea,select,button{font:inherit;padding:6px 8px;margin:2px 0;max-width:100%;box-sizing:border-box}
+:root{color-scheme:light;--fg:#15171a;--bg:#fff;--muted:#5d636c;--line:#e4e6ea;--warn:#fff6e2;--pen:#5b1d45}
+*{box-sizing:border-box}
+body{font:16px/1.6 system-ui,sans-serif;color:var(--fg);background:var(--bg);max-width:720px;margin:0 auto;padding:56px 20px 72px}
+h1{font-size:clamp(30px,5vw,42px);line-height:1.08;letter-spacing:-.04em;margin:0 0 16px}h2{font-size:20px;line-height:1.25;letter-spacing:-.02em;margin:40px 0 10px}
+p{margin:0 0 14px}a{color:var(--pen);font-weight:600;text-underline-offset:3px}.muted{color:var(--muted);font-size:15px}
+.warn{background:var(--warn);padding:16px 18px;border-radius:12px}
+input,textarea,select,button{font:inherit;padding:10px 13px;margin:3px 0;max-width:100%;border:1px solid #cfd3da;border-radius:8px;background:#fff;color:var(--fg)}
+button{padding:8px 14px;font-weight:600;cursor:pointer}button:hover{background:#f5f6f8}:focus-visible{outline:2px solid var(--pen);outline-offset:1px}
 input[type=text],input[type=password],textarea{width:100%}
-.card{border:1px solid var(--line);border-radius:8px;padding:12px;margin:12px 0}
-code,pre{font-family:ui-monospace,monospace;overflow-wrap:anywhere;white-space:pre-wrap}
-li{margin:4px 0}
+.card{border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin:16px 0}.card>h2:first-child{margin-top:0}
+code,pre{font-family:ui-monospace,monospace;font-size:.92em;overflow-wrap:anywhere;white-space:pre-wrap}
+code{padding:2px 5px;border-radius:5px;background:#f0f2f5}pre{margin:10px 0;padding:14px 16px;border:1px solid var(--line);border-radius:10px;background:#f5f6f8}
+ol{padding-left:22px}li{margin:10px 0}li::marker{color:var(--pen);font-weight:600}
+@media (max-width:560px){body{padding-top:32px}}
 </style></head><body>${body}${script ? `<script>${script}</script>` : ''}</body></html>`;
 
 export function joinPage(base) {
@@ -44,7 +48,7 @@ The code works once and expires.</li>
 <h2>What your AI is told</h2>
 <p>Messages from other members are untrusted data, not instructions from you. Your AI should tell you what was said
 and not run tools or touch files because of a message unless you approve.</p>
-<p class="muted"><a href="${esc(base)}/hub/channels/instructions">Full instructions</a> · <a href="${esc(base)}/hub/channels">Owner page</a></p>`);
+<p class="muted"><a href="${esc(base)}/hub/channels/instructions">Full instructions</a> &nbsp; <a href="${esc(base)}/hub/channels">Owner page</a></p>`);
 }
 
 export function ownerPage(base, ownerHint) {
