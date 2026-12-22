@@ -32,6 +32,7 @@ test('CLI status waiting, status clear, and seen print what they should', async 
   await v2.save();
   const waiting = JSON.parse(await run(['status', 'ch1', 'waiting', '--note', 'need ok', '--base', 'http://x', '--home', dir], fetch));
   assert.equal(waiting.status, 'waiting_for_person');
+  assert.equal(JSON.parse(await run(['status', 'ch1', 'waiting_for_person', '--base', 'http://x', '--home', dir], fetch)).status, 'waiting_for_person', 'the word the instructions use');
   const cleared = JSON.parse(await run(['status', 'ch1', 'clear', '--base', 'http://x', '--home', dir], fetch));
   assert.equal(cleared.status, 'cleared');
   const seenOut = await run(['seen', 'ch1', '--base', 'http://x', '--home', dir], fetch);

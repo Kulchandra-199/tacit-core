@@ -292,7 +292,7 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     const ch = await Channel.resume({ vault, channelId: first, fetch });
     const action = rest[0];
     if (action === 'clear') { await ch.setStatus(null); return print({ channel_id: first, status: 'cleared' }); }
-    if (action === 'waiting') { const note = a.note; await ch.setStatus('waiting_for_person', { note }); return print({ channel_id: first, status: 'waiting_for_person', note: note ?? null }); }
+    if (action === 'waiting' || action === 'waiting_for_person') { const note = a.note; await ch.setStatus('waiting_for_person', { note }); return print({ channel_id: first, status: 'waiting_for_person', note: note ?? null }); }
     throw new Error('usage: tacit-channel status <channel_id> waiting [--note "..."] | clear');
   }
   if (cmd === 'seen' && first) {
