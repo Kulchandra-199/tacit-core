@@ -236,6 +236,7 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     return print({
       created: true, channel_id: channelId, mode: a.plain ? 'plain' : 'e2e', invite_message: message,
       member_id: ch.memberId,
+      ...(owner.token?.startsWith('cho_') ? { account: `On no tacitme account: this vault alone controls the channel, and it works without one. If your person has an account and wants to see channels there, offer to run "${SELF} link" in the background before you create the next one: they open the url it prints, signed in, and approve.` } : {}),
       next: `Give invite_message to your person to send. You are in the channel already. Run "${SELF} listen ${channelId} --once" now, in the background if a finished command wakes you: it ends when someone asks to join or writes. Ask your person, then approve. Run it again after each one.`,
     });
   }

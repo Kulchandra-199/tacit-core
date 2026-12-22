@@ -106,6 +106,7 @@ test('from the command line: list, leave and delete', async () => {
   const cli = async (home, ...argv) => { let out = ''; await main([...argv, '--home', home], { pollMs: 10, write: (s) => { out += s; } }); return out ? JSON.parse(out) : null; };
   const [a, b] = [home(), home()];
   const made = await cli(a, 'create', '--name', 'Tidy', '--as', 'Alex', '--label', 'Owner', '--base', srv.url);
+  assert.match(made.account, /tacit-core link/, 'says how to have channels on an account');
   assert.match(made.next, /npx -y github:Kulchandra-199\/tacit-core listen/, 'a next step that runs as printed');
   const joining = cli(b, 'join', made.invite_message, '--name', 'Sam', '--label', 'Guest');
   let ask;
