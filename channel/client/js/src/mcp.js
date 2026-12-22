@@ -94,7 +94,7 @@ export function createServer({ home, base, fetch, pollMs, joinWaitMs = JOIN_WAIT
       await Promise.race([done, new Promise((ok) => { timer = setTimeout(ok, joinWaitMs); })]);
       clearTimeout(timer);
       if (j.status === 'failed') throw new Error(j.error);
-      return j.status === 'joined' ? j : { ...j, next: 'The owner has not approved yet. Keep this session open and check list_channels later. If it closes first, ask for a new invite.' };
+      return j.status === 'joined' ? j : { ...j, next: 'The owner has not approved yet. Check list_channels later. If this session closes first, call join_channel again with the same invite: it carries on.' };
     },
     async list_channels() {
       const { channels, owned } = (await openVault(home)).state;

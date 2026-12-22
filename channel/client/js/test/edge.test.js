@@ -129,15 +129,15 @@ describe('network failures and retries', () => {
     assert.equal((await flaky.history()).length, 0);
   });
 
-  test('a network failure while polling a join request ends the join with an error', async () => {
-    // Documents current behaviour: Channel.join does not retry a failed poll, and the poll key is not returned.
+  test('a network failure while polling a join request is waited out only until timeoutMs, and the request is kept', async () => {
     const owner = new OwnerClient({ baseUrl: srv.url, ownerToken: ownerToken(), vault: await Vault.memory() });
     const sam = await owner.createChannel({ name: 'Net join', label: 'K', mode: 'e2e' });
     const { invite } = await owner.invite(sam.channelId);
-    const f = faultyFetch();
-    f.fail(isGet(/\/join\//), networkDown);
-    await assert.rejects(Channel.join({ invite, ownerName: 'Alex', label: 'A', vault: await Vault.memory(), pollMs: 20, fetch: f }), /fetch failed/);
-    assert.equal((await owner.pending(sam.channelId)).length, 1, 'the request still waits at the owner');
+    const vault = await Vault.memory();
+    const f = async (url, o) => { if (o.method === 'GET' && url.includes('/join/')) throw new TypeError('fetch failed'); return fetch(url, o); };
+    await assert.rejects(Channel.join({ invite, ownerName: 'Alex', label: 'A', vault, pollMs: 20, timeoutMs: 100, fetch: f }), /fetch failed/);
+    assert.equal((await owner.pending(sam.channelId)).length, 1);
+    assert.ok(vault.state.joins[sam.channelId].request, 'the next join with this invite carries on');
   });
 
   test('approve that fails on the network can simply be called again: the joiner gets in once, with a working key', async () => {

@@ -217,7 +217,7 @@ class NetworkFailures(unittest.TestCase):
             httpd.shutdown()
             httpd.server_close()
 
-    def test_join_poll_failure_raises_after_the_request_is_made(self):
+    def test_join_poll_failure_is_waited_out_until_the_timeout_then_carries_on(self):
         owner = new_owner()
         sam = owner.create_channel("Py net join", label="K", mode="e2e")
         invite = owner.invite(sam.channel_id)["invite"]
@@ -228,9 +228,36 @@ class NetworkFailures(unittest.TestCase):
             return None
         vault = Vault.memory()
         with patched_http(poll_down), self.assertRaises(urllib.error.URLError):
-            Channel.join(vault, "Alex", "A", invite=invite, poll_s=0.02)
+            Channel.join(vault, "Alex", "A", invite=invite, poll_s=0.02, timeout_s=0.1)
         self.assertEqual(len(owner.pending(sam.channel_id)), 1, "the join request reached the relay; only the poll failed")
         self.assertEqual(vault.state["channels"], {}, "no session saved")
+        # The same invite again, as after a restart: the same request, now approved.
+        owner.approve(sam.channel_id, owner.pending(sam.channel_id)[0]["join_id"])
+        ch = Channel.join(vault, "Alex", "A", invite=invite, poll_s=0.02, timeout_s=5)
+        self.assertEqual(vault.state["joins"], {})
+        ch.send("in")
+        self.assertEqual(texts(sam.receive(wait=1)), ["in"])
+
+    def test_lost_join_answer_is_asked_again_as_one_request(self):
+        owner = new_owner()
+        sam = owner.create_channel("Py lost answer", label="K", mode="e2e")
+        invite = owner.invite(sam.channel_id)["invite"]
+
+        def lose(method, path, real, kw):
+            if method == "POST" and path.endswith("/join"):
+                real(method, path, **kw)
+                raise urllib.error.URLError("simulated: the answer was lost")
+            return None
+        vault = Vault.memory()
+        with patched_http(lose), self.assertRaises(urllib.error.URLError):
+            Channel.join(vault, "Alex", "A", invite=invite, poll_s=0.02)
+        t, box = start_join(vault, "Alex", invite, timeout_s=5)
+        reqs = owner.pending(sam.channel_id)
+        self.assertEqual(len(reqs), 1)
+        owner.approve(sam.channel_id, reqs[0]["join_id"])
+        t.join(10)
+        box["ch"].send("in")
+        self.assertEqual(texts(sam.receive(wait=1)), ["in"])
 
     def test_approve_after_a_network_failure_can_be_repeated(self):
         owner = new_owner()

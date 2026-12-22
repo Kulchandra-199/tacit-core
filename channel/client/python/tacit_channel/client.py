@@ -207,6 +207,12 @@ def _retry_after(seconds, retry, max_interval_s):
 _RETRIED = (ChannelError, urllib.error.URLError, ConnectionError, TimeoutError, socket.timeout, http.client.HTTPException)
 
 
+def _is_passing(e):
+    """A failure that says nothing about the request itself, so the same call may work later."""
+    status = getattr(e, "status", None)
+    return isinstance(e, _RETRIED) and (status is None or status >= 500 or status in (408, 429))
+
+
 def _is_num(v):
     return isinstance(v, (int, float)) and not isinstance(v, bool)
 
@@ -282,19 +288,43 @@ class Channel:
     @classmethod
     def join(cls, vault, owner_name, label, link=None, base_url=None, channel_id=None, code=None, secret=None,
              poll_s=15.0, timeout_s=24 * 3600, on_pending=None, invite=None, now=None, hello=None):
-        """Joins with a tacit-invite string (or a plain channel's link) and waits for the owner's approval."""
+        """Joins with a tacit-invite string (or a plain channel's link) and waits for the owner's approval.
+
+        The request is kept in the vault (state["joins"]) while it waits, so if this process stops, calling join again
+        with the same invite carries on with it: an invite works once and could not be used afresh."""
         if invite or link:
             p = parse_invite(invite or link)
             base_url, channel_id, code, secret = p["base_url"], p["channel_id"], p["code"], p["secret"]
         call = _http(base_url)
-        owner_name, label = clean_text(owner_name, 60), clean_text(label, 60)
-        body = {"code": code, "owner_name": owner_name, "label": label}
-        box_pk = box_sk = None
-        if secret:
-            box_pk, box_sk = c.box_keypair()
-            body["public_key"] = c.b64(box_pk)
-            body["join_proof"] = c.b64(c.join_proof(secret, channel_id, box_pk, label, owner_name))
-        j = call("POST", "/%s/join" % channel_id, body=body)
+        joins = vault.state.setdefault("joins", {})
+        saved = joins.get(channel_id)
+        if not saved or saved.get("code") != code:
+            saved = {"baseUrl": base_url, "code": code, "label": clean_text(label, 60), "ownerName": clean_text(owner_name, 60)}
+            if secret:
+                pk, sk = c.box_keypair()
+                saved.update(boxPk=c.b64(pk), boxSk=c.b64(sk))
+            joins[channel_id] = saved
+            vault.save()
+        label, owner_name = saved["label"], saved["ownerName"]  # what the owner was asked about, if this carries on
+        box_pk, box_sk = (c.unb64(saved["boxPk"], 32), c.unb64(saved["boxSk"], 32)) if secret else (None, None)
+        deadline = time.time() + timeout_s
+
+        def forget():
+            vault.state["joins"].pop(channel_id, None)
+            vault.save()
+
+        j = saved.get("request")
+        if not j:
+            body = {"code": code, "owner_name": owner_name, "label": label}
+            if secret:
+                body["public_key"] = saved["boxPk"]
+                body["join_proof"] = c.b64(c.join_proof(secret, channel_id, box_pk, label, owner_name))
+            try:
+                j = call("POST", "/%s/join" % channel_id, body=body)
+            except Exception as e:
+                if not _is_passing(e):
+                    forget()
+                raise
 
         def refuse(e):
             # Refusing after the relay took the request: withdraw it first (best effort), so the entry code is released
@@ -305,6 +335,7 @@ class Channel:
                     call("DELETE", "/%s/join/%s" % (channel_id, urllib.parse.quote(j["join_id"], safe="")), token=j["poll_key"])
                 except Exception:  # noqa: BLE001 - best effort; the refusal below is what matters
                     pass
+            forget()
             raise e
 
         if not isinstance(j, dict) or j.get("mode") not in ("plain", "e2e"):
@@ -317,9 +348,23 @@ class Channel:
             refuse(ValueError("this channel is end-to-end encrypted: join with the tacit-invite string"))
         if j.get("label") != label or j.get("owner_name") != owner_name:
             refuse(ValueError("the server changed the label or name; the join proof would not match"))
-        deadline = time.time() + timeout_s
+        if "request" not in saved:
+            saved["request"] = {k: j[k] for k in ("join_id", "poll_key", "mode", "label", "owner_name")}
+            vault.save()
+        pause = min(poll_s, 2.0)
         while True:
-            s = call("GET", "/%s/join/%s" % (channel_id, j["join_id"]), token=j["poll_key"])
+            try:
+                s = call("GET", "/%s/join/%s" % (channel_id, j["join_id"]), token=j["poll_key"])
+            except Exception as e:
+                # Network failures, 408, 429 and 5xx are waited out: they say nothing about the request.
+                if _is_passing(e) and time.time() + pause < deadline:
+                    time.sleep(pause)
+                    pause = min(pause * 2, 60.0)
+                    continue
+                if isinstance(e, ChannelError) and not _is_passing(e):
+                    forget()
+                raise
+            pause = min(poll_s, 2.0)
             if s["status"] == "active" and s.get("token"):
                 st = {"baseUrl": base_url.rstrip("/"), "mode": j["mode"], "memberId": s["member_id"], "token": s["token"],
                       "label": label, "ownerName": owner_name, "cursor": 0, "seen": [], "keys": {}, "epoch": 0}
@@ -331,12 +376,14 @@ class Channel:
                             call("POST", "/%s/leave" % channel_id, token=s["token"])
                         except ChannelError:
                             pass
+                        forget()
                         raise ValueError("the welcome is not authenticated by the invite secret: refusing the channel (left it)")
                     st.update(boxPk=c.b64(box_pk), boxSk=c.b64(box_sk), ownerSignPk=c.b64(owner_sign_pk))
                 vault.state["channels"][channel_id] = st
                 ch = cls(vault, channel_id, now=now)
                 if j["mode"] == "e2e":
                     ch._take_wraps(s.get("key_wraps") or [], (s.get("channel") or {}).get("key_epoch", 0))
+                vault.state["joins"].pop(channel_id, None)
                 vault.save()  # the token is saved before anything else, so it outlasts this process (Vault.open)
                 # The handshake (WAKE-1): joined is not connected. A first read now (it moves no cursor and consumes
                 # nothing), then the hello, if one was given. Both are best effort: the member has joined either way.
@@ -351,9 +398,14 @@ class Channel:
                     except _RETRIED:
                         pass
                 return ch
+            if s["status"] != "pending":
+                forget()
             if s["status"] in ("rejected", "expired"):
                 raise ChannelError(403, "join " + s["status"], s)
             if s["status"] == "active":
+                vault._load()  # another process with this vault may have finished the same join
+                if channel_id in vault.state["channels"]:
+                    return cls(vault, channel_id, now=now)
                 raise ValueError("the member token was already delivered to another poll")
             if time.time() > deadline:
                 raise TimeoutError("timed out waiting for the owner")
@@ -533,7 +585,7 @@ class Channel:
                 status = getattr(e, "status", None)
                 # Retried relay answers: 408, 429 and 5xx. Any other 4xx is final: 401, 403 or 404 means this member
                 # can no longer read, and the rest are a mistake in the request (limit=500, say) that repeating won't fix.
-                if status is not None and status < 500 and status not in (408, 429):
+                if not _is_passing(e):
                     raise
                 delay = retry
                 if status == 429:

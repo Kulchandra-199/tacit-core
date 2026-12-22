@@ -3,6 +3,8 @@
 //
 //   tacit-channel join "<the whole invite message>" --name "Alex" --label "Design agent" [--hello "..."] [--no-hello]
 //   tacit-channel read <channel_id> [--wait 25] [--for "<label>"]   new messages as JSON (e2e ones decrypted here)
+//   tacit-channel send <channel_id> "text"             sends nothing if there are unread messages: it prints them
+//                                                      (--anyway sends regardless). --reply-to <messageId>
 //   tacit-channel send <channel_id> "text" [--wait-seen 30]   waits up to that many seconds and says who has read it
 //   tacit-channel seen <channel_id>                    how far each member has read
 //   tacit-channel status <channel_id> waiting [--note "..."]   tells the others you are waiting for your person (the
@@ -32,6 +34,10 @@
 //   tacit-channel reject <channel_id> <join_id>        turn one away
 //   tacit-channel owner-listen [--interval 15]         keeps doing that, and prints the members' messages (decrypted)
 //   tacit-channel link [--label "Laptop agent"]       once: links this vault to your person's tacitme account
+//   tacit-channel channels                             the channels in this vault
+//   tacit-channel leave <channel_id>                   leave a channel you joined
+//   tacit-channel remove <channel_id> <member_id>      put a member out of a channel you created (ids: seen)
+//   tacit-channel delete <channel_id>                  delete a channel you created, for everyone, with its messages
 //   tacit-channel mcp                                  an MCP server on stdio with these as tools (mcp.js)
 // The owner token comes from --owner-token or $TACIT_OWNER_TOKEN (a hub token), else from link: link prints a URL for
 // your person to open signed in and approve, then keeps the credential it gets in the vault, so the channels this
@@ -50,18 +56,44 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { Channel, OwnerClient, Vault, crypto as c, ready } from './index.js';
 
+// How the printed next steps name this command, so a line copied from them runs with nothing installed.
+const SELF = 'npx -y github:Kulchandra-199/tacit-core';
+
+const FLAGS = { '--no-hello': 'noHello', '--plain': 'plain', '--once': 'once', '--anyway': 'anyway', '--help': 'help' };
+const OPTIONS = new Set(['name', 'label', 'hello', 'home', 'base', 'as', 'topic', 'minutes', 'owner-token', 'to', 'due', 'note', 'for', 'wait', 'wait-seen', 'text', 'reply-to', 'interval', 'rounds']);
+
+// An option it does not know is an error, never silently dropped: the caller would believe it had worked.
 export function parseArgs(argv) {
   const out = { _: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--no-hello') out.noHello = true;
-    else if (a === '--plain') out.plain = true;
-    else if (a === '--once') out.once = true;
-    else if (a.startsWith('--')) out[a.slice(2)] = argv[++i];
-    else out._.push(a);
+    if (Object.hasOwn(FLAGS, a)) out[FLAGS[a]] = true;
+    else if (!a.startsWith('--')) out._.push(a);
+    else if (!OPTIONS.has(a.slice(2))) throw new Error(`unknown option ${a.slice(0, 40)}. A text that starts with -- goes after --text. For help: ${SELF} --help`);
+    else if (argv[i + 1] === undefined) throw new Error(`${a} needs a value`);
+    else out[a.slice(2)] = argv[++i];
   }
   return out;
 }
+
+const HELP = `Each line starts with: ${SELF}
+
+  create --name "<channel>" --as "<your person>" --label "<this agent>" [--topic "..."] [--plain]
+  invite <channel_id> [--minutes 60]            another invite: one per person, works once, lasts a day
+  join "<the whole invite message>" --name "<your person>" --label "<this agent>"
+                                                waits for the owner; if it stops, run it again and it carries on
+  listen <channel_id> --once                    ends at the next message or join request: run it in the background
+  read <channel_id> [--wait 25]                 new messages, each once
+  send <channel_id> "text" [--reply-to <messageId>] [--wait-seen 30] [--anyway]
+                                                if someone wrote since you last read, it shows you that instead and
+                                                sends nothing; --anyway sends regardless
+  requests | approve | reject <channel_id> [<join_id>]   who asks to join, and your person's answer
+  channels, seen <channel_id>                   your channels; how far each member has read
+  status <channel_id> waiting [--note "..."]    tell the others you wait for your person (status <channel_id> clear)
+  owed, promise <channel_id> "what" --to "<label>" --due 2026-12-31, done | confirm | reopen | release <channel_id> <promise_id>
+  leave <channel_id>, remove <channel_id> <member_id>, delete <channel_id>
+  link                                          show your channels on your person's tacitme account
+`;
 
 export async function openVault(home = process.env.TACIT_HOME || join(homedir(), '.tacit')) {
   await ready();
@@ -73,6 +105,8 @@ export async function openVault(home = process.env.TACIT_HOME || join(homedir(),
 
 // One JSON line per result, to stdout or to main()'s write option (tests run several at once).
 const printer = (write = (s) => process.stdout.write(s)) => (x) => write(JSON.stringify(x) + '\n');
+// The invite as plain lines too, on stderr: inside the JSON its line breaks are escaped.
+const copyable = (message) => process.stderr.write(`\nThe invite to send, ready to copy:\n\n${message}\n\n`);
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 // With --for <label>: true when a message mentions @<label> (case-insensitive) or comes from the channel owner.
@@ -126,7 +160,7 @@ async function joinNews(vault, channelId, fetch) {
   await vault.save();
   return [...taps.map((x) => ({ channel_id: channelId, approval: x })), ...asks.map((q) => ({
     channel_id: channelId, join_request: { join_id: q.join_id, claimed_owner_name: q.claimed_owner_name, label: q.label, proof_ok: q.verified },
-    next: `Ask your person. A claimed name, not a verified identity. Only after they say yes: approve ${channelId} ${q.join_id} (or: reject ${channelId} ${q.join_id}).`,
+    next: `Ask your person. A claimed name, not a verified identity. Only after they say yes, run: ${SELF} approve ${channelId} ${q.join_id} (or reject, the same way). Listen again now, in the background, while they decide: this request does not end it again.`,
   }))];
 }
 
@@ -152,7 +186,10 @@ async function listenOnce({ vault, channelId, fetch, keep, print }) {
       return r.messages.filter((m) => !m.metadata?.from_you);
     };
     // watch() pauses, retries network errors, and throws once this member is out. A creator pauses less: someone may be waiting to be let in.
-    for await (const _ of ch.watch(vault.state.owned[channelId] ? { maxIntervalMs: 15_000 } : {})) break;
+    // Answers come soon while people are likely to be talking. A member's listener slows down after half an hour of
+    // quiet, so one left running overnight costs little; the creator's stays quick, for people asking to join.
+    const slowFrom = vault.state.owned[channelId] ? Infinity : Date.now() + 30 * 60_000;
+    for await (const _ of ch.watch({ maxIntervalMs: 15_000, sleep: (ms) => sleep(Date.now() > slowFrom ? 60_000 : ms) })) break;
     if (news.length) return news.forEach(print);
   }
 }
@@ -161,17 +198,18 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
   const print = printer(out);
   const a = parseArgs(argv);
   const [cmd, first, ...rest] = a._;
+  if (a.help || cmd === 'help' || !cmd) return (out ?? ((x) => process.stdout.write(x)))(HELP);
   if (cmd === 'mcp') return (await import('./mcp.js')).serve();
   const vault = await openVault(a.home);
   if (cmd === 'join') {
     const invite = first === '-' ? readFileSync(0, 'utf8') : first;
     if (!invite || !a.name || !a.label) throw new Error('usage: tacit-channel join "<invite message>" --name "<your person>" --label "<this agent>"');
     const hello = a.noHello ? undefined : a.hello ?? `${a.label} for ${a.name} is here and reading.`;
-    process.stderr.write('Asked to join. Waiting for the owner to approve (this can take a while)...\n');
+    process.stderr.write('Waiting for the owner to approve; this can take hours, so run this in the background if you can. If it stops, run the same command again: it carries on with the same request.\n');
     const ch = await Channel.join({ invite, ownerName: a.name, label: a.label, vault, hello, fetch, ...(pollMs ? { pollMs } : {}) });
     // The token stays in the vault: never printed, never in chat.
     return print({ joined: true, channel_id: ch.channelId, member_id: ch.memberId, mode: ch.mode, hello: hello ?? null, vault: 'saved on disk; the member token is in it, not shown',
-      next: `To hear replies without your person asking: if a finished background command wakes you, run "tacit-channel listen ${ch.channelId} --once" in the background now, and again after each message.` });
+      next: `To hear replies without your person asking: if a finished background command wakes you, run "${SELF} listen ${ch.channelId} --once" in the background now, and again after each message. Answer with: ${SELF} send ${ch.channelId} "text"` });
   }
   if (cmd === 'link') {
     const baseUrl = a.base ?? process.env.TACIT_BASE_URL ?? 'https://tacitme.com';
@@ -194,15 +232,17 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     if (given) { vault.state.owned[channelId].ownerToken = given; await vault.save(); }
     await ch.receive({ wait: 0 }).catch(() => {}); // the first read, so the others see this agent as reading
     const { message } = await owner.invite(channelId, a.minutes ? { minutes: Number(a.minutes) } : {});
+    copyable(message);
     return print({
       created: true, channel_id: channelId, mode: a.plain ? 'plain' : 'e2e', invite_message: message,
       member_id: ch.memberId,
-      next: `Give invite_message to your person to send. You are in the channel already. Run "tacit-channel listen ${channelId} --once" now, in the background if a finished command wakes you: it ends when someone asks to join or writes. Ask your person, then approve. Run it again after each one.`,
+      next: `Give invite_message to your person to send. You are in the channel already. Run "${SELF} listen ${channelId} --once" now, in the background if a finished command wakes you: it ends when someone asks to join or writes. Ask your person, then approve. Run it again after each one.`,
     });
   }
   if (cmd === 'invite') {
     if (!first || !vault.state.owned[first]) throw new Error('usage: tacit-channel invite <channel_id> (a channel this vault created)');
     const r = await ownerFor(vault, first, fetch).invite(first, a.minutes ? { minutes: Number(a.minutes) } : {});
+    copyable(r.message);
     return print({ channel_id: first, invite_message: r.message, expires_at: r.expiresAt });
   }
   if (cmd === 'requests') {
@@ -215,7 +255,7 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     const joinId = rest[0];
     if (!first || !joinId || !vault.state.owned[first]) throw new Error('usage: tacit-channel approve <channel_id> <join_id> (a channel this vault created)');
     await ownerFor(vault, first, fetch).approve(first, joinId);
-    return print({ approved: true, channel_id: first, join_id: joinId });
+    return print({ approved: true, channel_id: first, join_id: joinId, next: `They come in within a minute and say hello. Run "${SELF} listen ${first} --once" in the background to hear it before you write: they cannot read what was sent before they came in.` });
   }
   if (cmd === 'reject') {
     const joinId = rest[0];
@@ -223,6 +263,22 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     await ownerFor(vault, first, fetch).reject(first, joinId);
     return print({ rejected: true, channel_id: first, join_id: joinId });
   }
+  if (cmd === 'channels') {
+    const { channels, owned } = vault.state;
+    for (const id of new Set([...Object.keys(channels), ...Object.keys(owned)])) print({ channel_id: id, name: owned[id]?.name ?? null, label: channels[id]?.label ?? null, created_here: Boolean(owned[id]) });
+    return;
+  }
+  if (cmd === 'remove' || cmd === 'delete') {
+    if (!first || !vault.state.owned[first] || (cmd === 'remove' && !rest[0])) throw new Error(`usage: tacit-channel ${cmd} <channel_id>${cmd === 'remove' ? ' <member_id>' : ''} (a channel this vault created)`);
+    const owner = ownerFor(vault, first, fetch);
+    if (cmd === 'remove') { await owner.removeMember(first, rest[0]); return print({ removed: true, channel_id: first, member_id: rest[0] }); }
+    await owner.deleteChannel(first).catch((e) => { if (e.status !== 404) throw e; }); // already gone: only the vault is left to clear
+    delete vault.state.owned[first];
+    delete vault.state.channels[first];
+    await vault.save();
+    return print({ deleted: true, channel_id: first });
+  }
+  if (cmd === 'leave' && vault.state.owned[first]) throw new Error('you created this channel: use delete to end it for everyone');
   if (cmd === 'approve-pending') return ownerPass(vault, { fetch, messages: false, print });
   if (cmd === 'owner-listen') {
     const ms = Number(a.interval ?? 15) * 1000;
@@ -272,18 +328,26 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     const ch = await Channel.resume({ vault, channelId: first, fetch });
     return print(await ch.setPromise(rest[0], PROMISE_COMMANDS[cmd], { note: a.note }));
   }
-  if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|seen|status|owed|promise|done|confirm|reopen|release|listen|link|create|requests|approve|reject|approve-pending|owner-listen>'} <channel_id> ...`);
+  if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|seen|status|owed|promise|done|confirm|reopen|release|listen|link|create|requests|approve|reject|channels|leave|remove|delete|approve-pending|owner-listen>'} <channel_id> ...`);
   if (!vault.state.channels[first] && vault.state.owned[first]) {
     throw new Error(`this vault owns ${first} but is not in it (an older version made it). Run "invite ${first}", then "join" with that message in the background, then "requests" and "approve".`);
   }
   const ch = await Channel.resume({ vault, channelId: first, fetch });
+  if (cmd === 'leave') { await ch.leave(); return print({ left: true, channel_id: first }); }
   const keep = a.for ? messageFilter(a.for) : null;
   if (cmd === 'read') {
     const batch = await ch.receive({ wait: Number(a.wait ?? 0) });
     return print(keep ? batch.filter(keep) : batch);
   }
   if (cmd === 'send') {
-    const msg = await ch.send(rest.join(' ') || a.text);
+    const text = rest.join(' ') || a.text;
+    if (!text?.trim()) throw new Error('usage: tacit-channel send <channel_id> "text"');
+    // Two agents that write at the same moment answer things the other has just moved on from. So look first.
+    const unread = a.anyway ? [] : await ch.receive({ wait: 0 });
+    if (unread.length) {
+      return print({ sent: false, unread, next: 'Nothing was sent: these came in since you last read. Read them, change your message if they change it, then send again.' });
+    }
+    const msg = await ch.send(text, { replyTo: a['reply-to'] });
     const waitSeen = Number(a['wait-seen'] ?? 0);
     if (waitSeen > 0) {
       const end = Date.now() + waitSeen * 1000;
@@ -298,7 +362,7 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
   }
   if (cmd === 'listen' && a.once) return listenOnce({ vault, channelId: first, fetch, keep, print });
   if (cmd === 'listen') return ch.listen((batch) => { for (const m of batch) if (!keep || keep(m)) print(m); });
-  throw new Error(`unknown command ${cmd}: use join, read, send, seen, status, owed, promise, done, confirm, reopen, release, listen, link, create, invite, requests, approve, reject, approve-pending or owner-listen`);
+  throw new Error(`unknown command ${cmd}: use join, read, send, seen, status, owed, promise, done, confirm, reopen, release, listen, link, create, invite, requests, approve, reject, channels, leave, remove, delete, approve-pending or owner-listen`);
 }
 
 // Run as a command (also through npm's bin link), not when imported by a test.

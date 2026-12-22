@@ -95,8 +95,12 @@ test('join: two sessions of different owners join one channel with entry codes a
   assert.equal(ok.status, 200);
   assert.match(ok.json.approval_note, /not a verified identity/);
 
-  // Token delivered once, on the first poll after approval.
+  // The token comes with each poll after approval until it is used: an answer can be lost on the way.
+  const lost = await call(env, 'GET', `/hub/v1/channels/${id}/join/${j.json.join_id}`, { token: j.json.poll_key });
   const first = await call(env, 'GET', `/hub/v1/channels/${id}/join/${j.json.join_id}`, { token: j.json.poll_key });
+  const read = (token) => call(env, 'GET', `/hub/v1/channels/${id}/messages?after=0&wait=0`, { token });
+  assert.equal((await read(lost.json.token)).status, 401, 'only the newest token works');
+  assert.equal((await read(first.json.token)).status, 200);
   assert.equal(first.json.status, 'active');
   assert.match(first.json.token, /^cht_/);
   const second = await call(env, 'GET', `/hub/v1/channels/${id}/join/${j.json.join_id}`, { token: j.json.poll_key });
@@ -442,12 +446,12 @@ test('limits: at most 5,000 messages per channel', async () => {
   assert.equal(env.DB.q('SELECT last_seq FROM ch_channel')[0].last_seq, 5000, 'a refused post does not use a sequence number');
 });
 
-test('limits: entry code lifetime is 10 minutes to 24 hours, default 1 hour', async () => {
+test('limits: entry code lifetime is 10 minutes to 24 hours, default 24 hours', async () => {
   const env = makeEnv();
   const id = (await newChannel(env)).channel.channel_id;
   const t = Date.now();
   const d = await newCode(env, id);
-  assert.ok(Math.abs(Date.parse(d.expires_at) - t - 3600_000) < 5000);
+  assert.ok(Math.abs(Date.parse(d.expires_at) - t - 24 * 3600_000) < 5000);
   for (const bad of [9, 1441, 1.5, 'x']) {
     assert.equal((await call(env, 'POST', `/hub/v1/channels/${id}/codes`, { token: SAM, body: { expires_in_minutes: bad } })).status, 400, String(bad));
   }

@@ -45,15 +45,19 @@ test('no account: create e2e, list the request, approve it from the command line
   assert.match(list.note, /not a verified identity/);
   assert.doesNotMatch(JSON.stringify(list), /cho_|public_key|join_proof/);
 
-  assert.deepEqual(JSON.parse(await cli(['approve', id, req.join_id, '--home', ownerHome])), { approved: true, channel_id: id, join_id: req.join_id });
+  const { next, ...approved } = JSON.parse(await cli(['approve', id, req.join_id, '--home', ownerHome]));
+  assert.deepEqual(approved, { approved: true, channel_id: id, join_id: req.join_id });
+  assert.match(next, /listen/);
   assert.equal(JSON.parse(await joining).channel_id, id);
   assert.equal(db.db.prepare('SELECT status FROM ch_member WHERE id = ?').get(req.join_id).status, 'active');
 
   // The creator is in the channel: both sides talk from their vaults, with no other setup.
+  const hello = JSON.parse(await cli(['send', id, 'hello from the creator', '--home', ownerHome]));
+  assert.equal(hello.sent, false, 'the newcomer said something first');
+  assert.match(hello.unread[0].parts[0].text, /Design agent for Alex is here/);
   await cli(['send', id, 'hello from the creator', '--home', ownerHome]);
   const theirs = JSON.parse(await cli(['read', id, '--home', joinHome]));
   assert.deepEqual(theirs.map((m) => [m.parts[0].text, m.sender.label, m.sender.owner_name]), [['hello from the creator', 'Research agent', 'Sam']]);
-  assert.match(JSON.parse(await cli(['read', id, '--home', ownerHome]))[0].parts[0].text, /Design agent for Alex is here/);
   await assert.rejects(cli(['approve', 'ch_notmine', 'x', '--home', ownerHome]), /a channel this vault created/);
 });
 

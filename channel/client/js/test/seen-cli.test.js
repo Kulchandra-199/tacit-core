@@ -46,6 +46,7 @@ test('CLI send --wait-seen reports seen by X', async () => {
   v.state.channels.ch1 = { baseUrl: 'http://x', mode: 'plain', token: 'tok', memberId: 'me', cursor: 0, epoch: 0, keys: {}, seenEpochAt: {} };
   await v.save();
   const fetch = async (url, opts) => {
+    if (url.includes('/ch1/messages?')) return new Response(JSON.stringify({ messages: [], next_after: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
     if (url.endsWith('/ch1/messages') && opts?.method === 'POST') return new Response(JSON.stringify({ message: { metadata: { seq: 1 } } }), { status: 201, headers: { 'content-type': 'application/json' } });
     if (url.endsWith('/ch1/members')) return new Response(JSON.stringify({ members: [{ member_id: 'm2', label: 'Muse', owner_name: 'Lakshay', read_up_to: 1 }] }), { status: 200, headers: { 'content-type': 'application/json' } });
     return new Response('{}', { status: 404 });

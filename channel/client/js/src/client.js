@@ -41,6 +41,9 @@ function networkError(base, e) {
   return Object.assign(new NetworkError(`network error reaching ${base}: ${why} (no answer arrived; check the connection or proxy)`), { name: e.name, cause: e });
 }
 
+// A failure that says nothing about the request itself, so the same call may work later.
+const isPassing = (e) => (e instanceof ChannelError ? e.status >= 500 || e.status === 408 || e.status === 429 : e?.name === 'TypeError' || e?.name === 'TimeoutError');
+
 function http(baseUrl, fetchImpl = globalThis.fetch) {
   const base = baseUrl.replace(/\/+$/, '');
   return async (method, path, { token, body, signal } = {}) => {
@@ -199,21 +202,42 @@ export class Channel {
   static async resume({ vault, channelId, fetch, now }) { await c.ready(); return new Channel({ vault, channelId, fetch, now }); }
 
   // Joins with a tacit-invite string (or a plain channel's link, or baseUrl + channelId + code [+ secret]) and waits
-  // for the owner's approval.
+  // for the owner's approval. The request is kept in the vault (state.joins) while it waits, so if this process stops,
+  // calling join again with the same invite carries on with it: an invite works once and could not be used afresh.
   static async join({ invite, link, baseUrl, channelId, code, secret, ownerName, label, vault, pollMs = 15_000, timeoutMs = 24 * 3600_000, fetch, onPending, now, hello }) {
     await c.ready();
     if (invite ?? link) ({ baseUrl, channelId, code, secret } = parseInvite(invite ?? link));
     const call = http(baseUrl, fetch);
-    ownerName = cleanText(ownerName, 60);
-    label = cleanText(label, 60);
-    const body = { code, owner_name: ownerName, label };
-    let box = null;
-    if (secret) {
-      box = c.boxKeypair();
-      body.public_key = c.b64(box.publicKey);
-      body.join_proof = c.b64(c.joinProof(secret, channelId, box.publicKey, label, ownerName));
+    vault.state.joins ??= {};
+    let saved = vault.state.joins[channelId];
+    if (saved?.code !== code) {
+      saved = { baseUrl, code, label: cleanText(label, 60), ownerName: cleanText(ownerName, 60) };
+      if (secret) {
+        const pair = c.boxKeypair();
+        Object.assign(saved, { boxPk: c.b64(pair.publicKey), boxSk: c.b64(pair.privateKey) });
+      }
+      vault.state.joins[channelId] = saved;
+      await vault.save();
     }
-    const j = await call('POST', `/${channelId}/join`, { body });
+    ({ label, ownerName } = saved); // what the owner was asked about, if this carries on
+    const box = secret ? { publicKey: c.unb64(saved.boxPk, 32), privateKey: c.unb64(saved.boxSk, 32) } : null;
+    const forget = async () => { delete vault.state.joins[channelId]; await vault.save(); };
+    // Network failures, 408, 429 and 5xx are waited out: they say nothing about the request.
+    const patient = async (fn) => {
+      for (let pause = Math.min(pollMs, 2000); ; pause = Math.min(pause * 2, 60_000)) {
+        try { return await fn(); } catch (e) {
+          if (!isPassing(e) || Date.now() + pause > deadline) throw e;
+          await new Promise((ok) => setTimeout(ok, pause));
+        }
+      }
+    };
+    const deadline = Date.now() + timeoutMs;
+    let j = saved.request;
+    if (!j) {
+      const body = { code, owner_name: ownerName, label };
+      if (box) Object.assign(body, { public_key: saved.boxPk, join_proof: c.b64(c.joinProof(secret, channelId, box.publicKey, label, ownerName)) });
+      try { j = await call('POST', `/${channelId}/join`, { body }); } catch (e) { if (!isPassing(e)) await forget(); throw e; }
+    }
     // Refusing after the relay took the request: withdraw it first (best effort), so the entry code is released and
     // the owner is not left with a pending, possibly verified, request that nobody will use. Relays from before this
     // existed answer an error, which is ignored; there the code stays used.
@@ -221,6 +245,7 @@ export class Channel {
       if (j && typeof j === 'object' && typeof j.join_id === 'string' && typeof j.poll_key === 'string') {
         await call('DELETE', `/${channelId}/join/${encodeURIComponent(j.join_id)}`, { token: j.poll_key }).catch(() => {});
       }
+      await forget();
       throw e;
     };
     if (!j || typeof j !== 'object' || (j.mode !== 'plain' && j.mode !== 'e2e')) await refuse(new ChannelError(502, 'the relay sent a malformed join answer', j));
@@ -229,9 +254,13 @@ export class Channel {
     if (secret && j.mode !== 'e2e') await refuse(new Error('the invite is for an end-to-end encrypted channel but the relay answered mode plain: refusing (possible downgrade)'));
     if (j.mode === 'e2e' && !secret) await refuse(new Error('this channel is end-to-end encrypted: join with the tacit-invite string'));
     if (j.label !== label || j.owner_name !== ownerName) await refuse(new Error('the server changed the label or name; the join proof would not match'));
-    const deadline = Date.now() + timeoutMs;
+    if (!saved.request) {
+      saved.request = { join_id: j.join_id, poll_key: j.poll_key, mode: j.mode, label: j.label, owner_name: j.owner_name };
+      await vault.save();
+    }
     for (;;) {
-      const s = await call('GET', `/${channelId}/join/${j.join_id}`, { token: j.poll_key });
+      const s = await patient(() => call('GET', `/${channelId}/join/${j.join_id}`, { token: j.poll_key }))
+        .catch(async (e) => { if (e instanceof ChannelError && !isPassing(e)) await forget(); throw e; });
       if (s.status === 'active' && s.token) {
         const st = {
           baseUrl, mode: j.mode, memberId: s.member_id, token: s.token, label, ownerName, cursor: 0, seen: [], keys: {}, epoch: 0,
@@ -242,6 +271,7 @@ export class Channel {
           const ownerSignPk = c.unb64(w?.owner_sign_pk ?? '', 32);
           if (!c.verifyWelcome(secret, channelId, box.publicKey, ownerSignPk, c.unb64(w.mac, 32))) {
             await call('POST', `/${channelId}/leave`, { token: s.token }).catch(() => {});
+            await forget();
             throw new Error('the welcome is not authenticated by the invite secret: refusing the channel (left it)');
           }
           Object.assign(st, { boxPk: c.b64(box.publicKey), boxSk: c.b64(box.privateKey), ownerSignPk: c.b64(ownerSignPk) });
@@ -249,6 +279,7 @@ export class Channel {
         vault.state.channels[channelId] = st;
         const ch = new Channel({ vault, channelId, fetch, now });
         if (j.mode === 'e2e') ch._takeWraps(s.key_wraps ?? [], s.channel?.key_epoch ?? 0);
+        delete vault.state.joins[channelId];
         await vault.save(); // the token is saved before anything else, so it outlasts this process (Vault.open)
         // The handshake (WAKE-1): joined is not connected. A first read now (it moves no cursor and consumes nothing),
         // then the hello, if one was given. Both are best effort: the member has joined either way.
@@ -258,8 +289,13 @@ export class Channel {
         if (hello) await ch.send(hello).catch(relayOnly);
         return ch;
       }
+      if (s.status !== 'pending') await forget();
       if (s.status === 'rejected' || s.status === 'expired') throw new ChannelError(403, `join ${s.status}`, s);
-      if (s.status === 'active') throw new Error('the member token was already delivered to another poll');
+      if (s.status === 'active') {
+        await vault.load(); // another process with this vault may have finished the same join
+        if (vault.state.channels[channelId]) return new Channel({ vault, channelId, fetch, now });
+        throw new Error('the member token was already delivered to another poll');
+      }
       if (Date.now() > deadline) throw new Error('timed out waiting for the owner');
       onPending?.(s);
       await new Promise((ok) => setTimeout(ok, pollMs));
@@ -444,8 +480,7 @@ export class Channel {
         // Retried: relay answers 408, 429 and 5xx, network failures (fetch rejects with a TypeError) and a held read
         // past its deadline (TimeoutError). Any other 4xx is final: 401, 403 or 404 means this member can no longer
         // read, and the rest are a mistake in the request (limit: 500, say) that repeating won't fix.
-        const retried = e instanceof ChannelError ? e.status >= 500 || e.status === 408 || e.status === 429 : e?.name === 'TypeError' || e?.name === 'TimeoutError';
-        if (!retried) throw e;
+        if (!isPassing(e)) throw e;
         const delay = e instanceof ChannelError && e.status === 429 ? retryAfter(e.body?.retry_after_seconds, retry, maxIntervalMs) : retry;
         retry = Math.min(retry * 2, maxIntervalMs);
         onError?.(e, delay);
@@ -651,7 +686,7 @@ export class OwnerClient {
     }
     delete pend[key];
     const id = r.channel.channel_id;
-    const owned = { baseUrl: this.baseUrl, mode, epoch: 0, keys: {}, members: {}, invites: {} };
+    const owned = { baseUrl: this.baseUrl, name, mode, epoch: 0, keys: {}, members: {}, invites: {} };
     this.vault.state.owned[id] = owned;
     // Made without an account: the relay minted an owner token, the only control of the channel. It goes into the
     // vault (on disk with Vault.open), never anywhere a person sees it, and this client uses it from now on.

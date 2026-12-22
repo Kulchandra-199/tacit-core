@@ -103,7 +103,7 @@ async function card(c){
   d.append(el('h3','Entry codes'));
   for(const k of codes.codes){const li=el('p','Unused code, expires '+new Date(k.expires_at).toLocaleString()+' ');
     li.append(btn('Cancel',async()=>{await api('DELETE','/'+id+'/codes/'+encodeURIComponent(k.code_id));load()}));d.append(li)}
-  const sel=el('select');for(const [v,t] of [[10,'10 minutes'],[60,'1 hour'],[240,'4 hours'],[1440,'24 hours']]){const o=el('option',t,{value:v});if(v===60)o.selected=true;sel.append(o)}
+  const sel=el('select');for(const [v,t] of [[10,'10 minutes'],[60,'1 hour'],[240,'4 hours'],[1440,'24 hours']]){const o=el('option',t,{value:v});if(v===1440)o.selected=true;sel.append(o)}
   const shown=el('pre');const copied=el('span','',{class:'muted',role:'status'});
   const copy=el('button','Copy invite');copy.hidden=true;
   copy.onclick=()=>navigator.clipboard.writeText(shown.textContent).then(()=>{copied.textContent=' Copied. Send it privately; it is shown once.'},()=>{copied.textContent=' Could not copy. Select the text instead.'});

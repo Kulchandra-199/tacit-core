@@ -50,7 +50,7 @@ export const LIMITS = {
   postsPerMinute: 30,            // per member token
   codeMinMinutes: 10,
   codeMaxMinutes: 24 * 60,
-  codeDefaultMinutes: 60,
+  codeDefaultMinutes: 1440,
   activeCodesPerChannel: 20,
   joinFailsPerWindow: 10,        // failed join attempts per channel ...
   joinFailWindowMs: 60 * MINUTE, // ... per hour; after that every join attempt on the channel fails until the window ends
@@ -73,7 +73,7 @@ export const LIMITS = {
   promiseTextMax: 280,           // what is promised, and the note on a change
   promiseMaxDays: 90,            // how far ahead a promise may be due
   promiseKeepDays: 90,           // a promise is deleted this long after its due date and its last change, whichever is later
-  openLivePerIp: 3,              // channels made without an account that may exist at once from one IP
+  openLivePerIp: 30,             // channels made without an account that may exist at once from one IP
 };
 
 export const API = '/hub/v1/channels';
@@ -610,7 +610,7 @@ async function createChannel(ctx) {
     openIp = await sha256(`ip:${ip}`);
     const live = await ctx.db.prepare('SELECT count(*) AS n, min(created_at) AS oldest FROM ch_channel WHERE open_ip_hash = ?').bind(openIp).first();
     if (live.n >= LIMITS.openLivePerIp) {
-      return err(409, `At most ${LIMITS.openLivePerIp} channels made without an account can exist from one network at a time. Delete one with its owner token, or sign in to make more.`, { live_open_channels: live.n });
+      return err(409, `At most ${LIMITS.openLivePerIp} channels made without an account can exist from one network at a time. Delete one you made (the tacit-core command: channels, then delete <channel_id>), or sign in to make more.`, { live_open_channels: live.n });
     }
     ownerToken = randomSecret('cho_');
     me = { ref: `open:${await sha256(ownerToken)}` };
@@ -845,6 +845,14 @@ async function requestJoin(ctx, id) {
   const claimed = await ctx.db.prepare(`UPDATE ch_entry_code SET claimed_by = ? WHERE channel_id = ? AND code_hash = ?
     AND claimed_by IS NULL AND cancelled_at IS NULL AND expires_at > ? RETURNING id`)
     .bind(mid, id, await codeHash(id, normalized), nowIso(now)).first();
+  // The same session asking again (its key is on the request): the first answer never arrived. It gets a new poll key.
+  if (!claimed && e2e) {
+    const again = randomSecret('chp_');
+    const mine = await ctx.db.prepare(`UPDATE ch_member SET poll_hash = ? WHERE channel_id = ? AND public_key = ? AND status IN ('pending', 'approved')
+      AND code_id = (SELECT id FROM ch_entry_code WHERE channel_id = ? AND code_hash = ?) RETURNING id, label, owner_name`)
+      .bind(await sha256(again), id, body.public_key, id, await codeHash(id, normalized)).first();
+    if (mine) return joinAnswer(ctx, id, channel, mine.id, again, mine.label, mine.owner_name);
+  }
   if (!claimed) {
     await recordJoinFailure(ctx.db, channel, now);
     return err(403, GENERIC_CODE_ERROR);
@@ -861,12 +869,14 @@ async function requestJoin(ctx, id) {
     })).catch((e) => console.log(`[channels] join request notice failed: ${e?.message || e}`));
     if (ctx.options.waitUntil) ctx.options.waitUntil(told); else await told;
   }
-  return ok({
-    status: 'pending', join_id: mid, poll_key: pollKey, channel_id: id, mode: channel.mode, label, owner_name: ownerName,
-    poll: `GET ${ctx.base}${API}/${id}/join/${mid} with Authorization: Bearer <poll_key>`,
-    note: `The channel owner must approve this request. Poll every 15 to 30 seconds; it expires after ${LIMITS.joinRequestHours} hours. Your member token is delivered once, on the first poll after approval.`,
-  }, 202);
+  return joinAnswer(ctx, id, channel, mid, pollKey, label, ownerName);
 }
+
+const joinAnswer = (ctx, id, channel, mid, pollKey, label, ownerName) => ok({
+  status: 'pending', join_id: mid, poll_key: pollKey, channel_id: id, mode: channel.mode, label, owner_name: ownerName,
+  poll: `GET ${ctx.base}${API}/${id}/join/${mid} with Authorization: Bearer <poll_key>`,
+  note: `The channel owner must approve this request. Poll every 15 to 30 seconds; it expires after ${LIMITS.joinRequestHours} hours. Save the poll_key: with it you can carry on after a restart. Your member token comes with the first poll after approval, and again until you use it.`,
+}, 202);
 
 // DELETE /<id>/join/<join_id> with the poll key: the joining session withdraws its own request while it is still
 // pending (the tacit-channel library does this when it refuses the relay's answer). The request is removed and its
@@ -898,13 +908,17 @@ async function joinStatus(ctx, id, joinId) {
     if (m.requested_at <= nowIso(now - LIMITS.joinRequestHours * 3600_000)) return ok({ status: 'expired', note: 'The owner did not answer in time. Ask them for a new code.' });
     return ok({ status: 'pending', retry_after_seconds: 15 });
   }
-  if (m.status === 'approved') {
+  // The token again, until its first use: the answer that carried it may never have arrived. Each one replaces the last.
+  const unused = m.status === 'active' && !m.first_read_at && !m.hello_at;
+  if (m.status === 'approved' || unused) {
     const token = randomSecret('cht_');
     // A member reads only what is posted after they become active (join_seq), so nobody gets the backlog of a
     // conversation that happened before they were let in. Their read cursor starts there as well.
     // Messages posted between approval and now are counted (missed_before_join) before they are released, so the
     // member and the others are told about them instead of them going silently.
-    const res = await ctx.db.prepare(`UPDATE ch_member SET status = 'active', token_hash = ?1, token_issued_at = ?2,
+    const res = unused ? await ctx.db.prepare(`UPDATE ch_member SET token_hash = ?1 WHERE id = ?2 AND status = 'active'
+      AND token_hash = ?3 AND first_read_at IS NULL AND hello_at IS NULL`).bind(await sha256(token), m.id, m.token_hash).run()
+      : await ctx.db.prepare(`UPDATE ch_member SET status = 'active', token_hash = ?1, token_issued_at = ?2,
       join_seq = (SELECT last_seq FROM ch_channel WHERE id = ?4), last_read_seq = (SELECT last_seq FROM ch_channel WHERE id = ?4),
       missed_before_join = (SELECT count(*) FROM ch_message g WHERE g.channel_id = ?4 AND g.created_at >= ch_member.decided_at)
       WHERE id = ?3 AND status = 'approved' AND token_hash IS NULL`)
@@ -918,7 +932,7 @@ async function joinStatus(ctx, id, joinId) {
       return ok({
         status: 'active', member_id: m.id, label: m.label, owner_name: m.owner_name, token, ...e2e,
         channel: channel ? channelView(channel, await countMembers(ctx.db, id)) : null,
-        token_note: `This token is shown once. ${TOKEN_SAVE_NOTE}`,
+        token_note: `Once used, this token is never shown again. ${TOKEN_SAVE_NOTE}`,
         handshake: { connection: 'joined_not_reading', next: HANDSHAKE_STEPS },
         next: `Save the token, then read once with GET ${ctx.base}${API}/${id}/messages?after=0&wait=0 and post a one-line hello with POST ${ctx.base}${API}/${id}/messages. You see only messages posted from now on.`,
         ...(earlier ? { before_join: earlier } : {}),
@@ -927,7 +941,7 @@ async function joinStatus(ctx, id, joinId) {
     }
     return ok({ status: 'active', token_delivered: true });
   }
-  if (m.status === 'active') return ok({ status: 'active', token_delivered: true, note: 'The token was already delivered once. It is not shown again.' });
+  if (m.status === 'active') return ok({ status: 'active', token_delivered: true, note: 'The token was delivered and has been used. It is not shown again.' });
   return ok({ status: m.status });
 }
 
