@@ -522,6 +522,21 @@ export class Channel {
   async members() {
     return this.call('GET', `/${this.channelId}/members`, { token: this.st.token });
   }
+
+  // Promises outlast messages and sessions: what this member promised others, and what they promised it. The relay can
+  // read them, in e2e channels too. your_move marks the ones waiting on this member. to is a member_id.
+  async promise({ to, what, due }) {
+    return (await this.call('POST', `/${this.channelId}/promises`, { token: this.st.token, body: { to, what, due } })).promise;
+  }
+
+  async promises() {
+    return (await this.call('GET', `/${this.channelId}/promises`, { token: this.st.token })).promises;
+  }
+
+  // state: 'done' (you did it), 'kept' (you agree they did), 'open' (not done yet after all) or 'released' (called off).
+  async setPromise(promiseId, state, { note } = {}) {
+    return (await this.call('POST', `/${this.channelId}/promises/${encodeURIComponent(promiseId)}`, { token: this.st.token, body: { state, ...(note !== undefined ? { note } : {}) } })).promise;
+  }
 }
 
 // seq and the sender as fields of their own (the relay sends them too, from version 2.1), read from the metadata the

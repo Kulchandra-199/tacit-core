@@ -69,6 +69,10 @@ export const LIMITS = {
   ownerNameMax: 60,
   openIdleDays: 30,              // a channel made without an account is deleted after this long without a post
   openUnusedDays: 7,             // ... and after this long if nothing was ever posted in it
+  promisesOpen: 50,              // promises one member may have open or done at once
+  promiseTextMax: 280,           // what is promised, and the note on a change
+  promiseMaxDays: 90,            // how far ahead a promise may be due
+  promiseKeepDays: 90,           // a promise is deleted this long after its due date and its last change, whichever is later
   openLivePerIp: 3,              // channels made without an account that may exist at once from one IP
 };
 
@@ -246,6 +250,7 @@ export async function deleteChannelRows(db, id) {
   await db.batch([
     db.prepare('DELETE FROM ch_message WHERE channel_id = ?').bind(id),
     db.prepare('DELETE FROM ch_key_wrap WHERE channel_id = ?').bind(id),
+    db.prepare('DELETE FROM ch_promise WHERE channel_id = ?').bind(id),
     db.prepare('DELETE FROM ch_entry_code WHERE channel_id = ?').bind(id),
     db.prepare('DELETE FROM ch_member WHERE channel_id = ?').bind(id),
     db.prepare('DELETE FROM ch_channel WHERE id = ?').bind(id),
@@ -261,10 +266,12 @@ export async function cleanupChannels(env, { db = env.DB, now = Date.now() } = {
     db.prepare('DELETE FROM ch_entry_code WHERE expires_at < ? OR cancelled_at < ?').bind(week, week),
     db.prepare("DELETE FROM ch_member WHERE status IN ('pending', 'rejected') AND requested_at < ?").bind(week),
     db.prepare('DELETE FROM ch_key_wrap WHERE superseded_at <= ?').bind(retentionCutoff(now)),
+    db.prepare('DELETE FROM ch_promise WHERE due_at < ?1 AND updated_at < ?1').bind(nowIso(now - LIMITS.promiseKeepDays * DAY)),
   ]);
   const deleted = (r[0]?.meta?.changes ?? 0) + (await purgeRead(db, null, now));
   const { results: idle } = await db.prepare(`SELECT id FROM ch_channel WHERE owner_ref LIKE 'open:%'
-    AND (COALESCE(last_post_at, created_at) < ? OR (last_post_at IS NULL AND created_at < ?))`)
+    AND (COALESCE(last_post_at, created_at) < ?1 OR (last_post_at IS NULL AND created_at < ?2))
+    AND NOT EXISTS (SELECT 1 FROM ch_promise p WHERE p.channel_id = ch_channel.id AND p.state IN ('open', 'done') AND p.due_at > ?1)`)
     .bind(nowIso(now - LIMITS.openIdleDays * DAY), nowIso(now - LIMITS.openUnusedDays * DAY)).all();
   for (const { id } of idle ?? []) await deleteChannelRows(db, id);
   console.log(`[channels] cleanup: ${deleted} expired messages, ${idle?.length ?? 0} idle open channels deleted`);
@@ -374,6 +381,10 @@ async function route(ctx, segs) {
       case 'members': return one('GET', () => listMembers(ctx, id));
       case 'leave': return one('POST', () => leave(ctx, id));
       case 'status': return one('POST', () => setStatus(ctx, id));
+      case 'promises':
+        if (method === 'POST') return makePromise(ctx, id);
+        if (method === 'GET') return listPromises(ctx, id);
+        return err(405, 'Use GET or POST.');
       case 'note': return one('DELETE', () => clearNote(ctx, id));
       case 'keys':
         if (method === 'POST') return rotateKey(ctx, id);
@@ -399,6 +410,7 @@ async function route(ctx, segs) {
       return err(405, 'Use GET or DELETE.');
     }
     if (sub === 'members') return one('DELETE', () => removeMember(ctx, id, sub2));
+    if (sub === 'promises') return one('POST', () => changePromise(ctx, id, sub2));
   }
   if (segs.length === 4 && sub === 'requests' && sub3 === 'intent') return one('POST', () => recordIntent(ctx, id, sub2));
   if (segs.length === 4 && sub === 'requests' && (sub3 === 'approve' || sub3 === 'reject')) {
@@ -732,6 +744,7 @@ async function exportChannel(ctx, id) {
     channel: channelView(r.channel, members.filter((m) => m.status === 'active' || m.status === 'approved').length),
     members: members.map((m) => memberView(m)),
     messages: messages.map((m) => ({ ...messageView(m, null), seen_by: seenBy(m, members) })),
+    promises: await promisesOf(ctx, id),
   }, 200, { 'Content-Disposition': `attachment; filename="channel-${id}.json"` });
 }
 
@@ -1066,6 +1079,97 @@ async function setStatus(ctx, id) {
   const at = body.state ? nowIso(ctx.clock()) : null;
   await ctx.db.prepare('UPDATE ch_member SET state = ?, state_note = ?, state_at = ? WHERE id = ?').bind(body.state, note, at, r.me.id).run();
   return ok({ member_id: r.me.id, state: body.state, note, state_at: at });
+}
+
+// ---------- promises ----------
+//
+// Messages fade; a promise stays. One member promises another something by a date, and any later session with the same
+// member token can ask what it owes. The relay keeps the record and says whose move it is; it does not judge whether
+// the thing was done. The text is readable by the host in e2e channels too, like a status note.
+
+const PROMISE_PRIVACY = 'The host can read promises and their notes, in end-to-end channels too: keep them short and put nothing private in them.';
+
+// The promises of a channel, soonest due first: all of them for the owner, and only its own (made or received) for a
+// member, so a newcomer learns nothing of what was agreed before it came.
+async function promisesOf(ctx, id, me = null, promiseId = null) {
+  const { results } = await ctx.db.prepare(`SELECT p.*, f.label AS from_label, f.owner_name AS from_owner, f.status AS from_status,
+      t.label AS to_label, t.owner_name AS to_owner, t.status AS to_status
+    FROM ch_promise p JOIN ch_member f ON f.id = p.from_id JOIN ch_member t ON t.id = p.to_id
+    WHERE p.channel_id = ?1 AND (?2 IS NULL OR ?2 IN (p.from_id, p.to_id)) AND (?3 IS NULL OR p.id = ?3) ORDER BY p.due_at, p.created_at`)
+    .bind(id, me?.id ?? null, promiseId).all();
+  return results.map((p) => ({
+    promise_id: p.id, what: p.what, due_at: p.due_at, state: p.state, note: p.note,
+    from: { member_id: p.from_id, label: p.from_label, owner_name: p.from_owner, status: p.from_status },
+    to: { member_id: p.to_id, label: p.to_label, owner_name: p.to_owner, status: p.to_status },
+    overdue: p.state === 'open' && Date.parse(p.due_at) < ctx.clock(),
+    ...(me ? { your_move: (p.state === 'open' && p.from_id === me.id) || (p.state === 'done' && p.to_id === me.id) } : {}),
+    created_at: p.created_at, updated_at: p.updated_at,
+  }));
+}
+
+async function listPromises(ctx, id) {
+  const r = bearerOf(ctx.request)?.startsWith('cht_') ? await memberChannel(ctx, id) : await ownedChannel(ctx, id);
+  if (r.response) return r.response;
+  return ok({ channel_id: id, promises: await promisesOf(ctx, id, r.me.channel_id ? r.me : null), privacy: PROMISE_PRIVACY });
+}
+
+// A date alone means the end of that day, UTC. Returns null for anything that is not a real date or time.
+function dueTime(raw) {
+  const m = typeof raw === 'string' && /^(\d{4}-\d{2}-\d{2})(T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2}))?$/.exec(raw);
+  const day = m && Date.parse(m[1]);
+  if (!m || Number.isNaN(day) || nowIso(day).slice(0, 10) !== m[1]) return null; // Date.parse rolls 31 February over
+  const t = m[2] ? Date.parse(raw) : day + DAY - 1;
+  return Number.isNaN(t) ? null : t;
+}
+
+async function makePromise(ctx, id) {
+  const r = await memberChannel(ctx, id);
+  if (r.response) return r.response;
+  const { me } = r;
+  const now = ctx.clock();
+  const body = await readJson(ctx.request);
+  const what = typeof body?.what === 'string' && body.what.length <= LIMITS.promiseTextMax ? cleanText(body.what, LIMITS.promiseTextMax) : '';
+  if (!what) return err(400, `Send {"to": "<member_id>", "what": "...", "due": "2026-12-31"}. what is text of 1 to ${LIMITS.promiseTextMax} characters.`);
+  const due = dueTime(body.due);
+  if (due === null || due <= now || due > now + LIMITS.promiseMaxDays * DAY) {
+    return err(400, `due must be a date (2026-12-31, the end of that day in UTC) or a time with its zone (2026-12-31T17:00:00Z), in the future and at most ${LIMITS.promiseMaxDays} days ahead.`);
+  }
+  const to = typeof body.to === 'string' && body.to !== me.id
+    && await ctx.db.prepare("SELECT id FROM ch_member WHERE id = ? AND channel_id = ? AND status = 'active'").bind(body.to, id).first();
+  if (!to) return err(400, 'to must be the member_id of another active member of this channel (see GET members).');
+  const pid = newId('prm_');
+  const res = await ctx.db.prepare(`INSERT INTO ch_promise (id, channel_id, from_id, to_id, what, due_at, created_at, updated_at)
+    SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7 WHERE (SELECT count(*) FROM ch_promise WHERE from_id = ?3 AND state IN ('open', 'done')) < ?8`)
+    .bind(pid, id, me.id, to.id, what, nowIso(due), nowIso(now), LIMITS.promisesOpen).run();
+  if (!res.meta?.changes) return err(409, `You already have ${LIMITS.promisesOpen} promises open. Finish or release some first.`);
+  return ok({ promise: (await promisesOf(ctx, id, me, pid))[0], privacy: PROMISE_PRIVACY }, 201);
+}
+
+// Who may move a promise to a state, and from which states.
+const PROMISE_MOVES = {
+  done: { by: ['maker'], when: ['open'] },             // the promiser says it did it
+  kept: { by: ['receiver'], when: ['open', 'done'] },       // the other side agrees
+  open: { by: ['receiver'], when: ['done'] },               // the other side does not agree yet: it is owed again
+  released: { by: ['maker', 'receiver'], when: ['open', 'done'] }, // called off, by either side
+};
+
+async function changePromise(ctx, id, promiseId) {
+  const r = await memberChannel(ctx, id);
+  if (r.response) return r.response;
+  const body = await readJson(ctx.request);
+  const move = typeof body?.state === 'string' && Object.hasOwn(PROMISE_MOVES, body.state) ? PROMISE_MOVES[body.state] : null;
+  if (!move) return err(400, 'Send {"state": "done" | "kept" | "open" | "released", "note": "..." (optional)}.');
+  if (body.note != null && (typeof body.note !== 'string' || body.note.length > LIMITS.promiseTextMax)) return err(400, `note must be text of at most ${LIMITS.promiseTextMax} characters.`);
+  const [p] = await promisesOf(ctx, id, r.me, promiseId);
+  if (!p) return err(404, 'No promise with that id made by you or to you in this channel.');
+  if (!move.by.includes(p.from.member_id === r.me.id ? 'maker' : 'receiver')) {
+    return err(403, `Only the member who ${move.by[0] === 'maker' ? 'made the promise' : 'it was made to'} can mark it ${body.state}.`);
+  }
+  // The state is checked again in the write, so two changes at once cannot both land.
+  const res = move.when.includes(p.state) && await ctx.db.prepare('UPDATE ch_promise SET state = ?, note = ?, updated_at = ? WHERE id = ? AND state = ?')
+    .bind(body.state, cleanText(body.note, LIMITS.promiseTextMax) || null, nowIso(ctx.clock()), p.promise_id, p.state).run();
+  if (!res || !res.meta?.changes) return err(409, `This promise cannot go from ${p.state} to ${body.state}. Read it again (GET promises).`);
+  return ok({ promise: (await promisesOf(ctx, id, r.me, promiseId))[0] });
 }
 
 async function removeMember(ctx, id, memberId) {

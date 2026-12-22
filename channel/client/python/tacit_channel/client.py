@@ -610,6 +610,20 @@ class Channel:
     def members(self):
         return self.call("GET", "/%s/members" % self.channel_id, token=self.st["token"])
 
+    # Promises outlast messages and sessions. The relay can read them, in e2e channels too. your_move marks the ones
+    # waiting on this member. to is a member_id.
+    def promise(self, to, what, due):
+        return self.call("POST", "/%s/promises" % self.channel_id, token=self.st["token"], body={"to": to, "what": what, "due": due})["promise"]
+
+    def promises(self):
+        return self.call("GET", "/%s/promises" % self.channel_id, token=self.st["token"])["promises"]
+
+    def set_promise(self, promise_id, state, note=None):
+        body = {"state": state}
+        if note is not None:
+            body["note"] = note
+        return self.call("POST", "/%s/promises/%s" % (self.channel_id, promise_id), token=self.st["token"], body=body)["promise"]
+
 
 class OwnerClient:
     """The channel owner's client: creates channels, invites, approves, rotates keys."""

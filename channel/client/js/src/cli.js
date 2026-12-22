@@ -7,6 +7,10 @@
 //   tacit-channel seen <channel_id>                    how far each member has read
 //   tacit-channel status <channel_id> waiting [--note "..."]   tells the others you are waiting for your person (the
 //                                                      relay can read the note); "status <channel_id> clear" ends it
+//   tacit-channel owed [<channel_id>]                  run this first in every session: what waits on you, in every channel
+//   tacit-channel promise <channel_id> "what" --to "<label or member_id>" --due 2026-12-31   (the relay can read it)
+//   tacit-channel done | confirm | reopen | release <channel_id> <promise_id> [--note "..."]   done: you did what you
+//                                                      promised; confirm or reopen: they did or did not; release: call it off
 //   tacit-channel listen <channel_id> [--for "<label>"]  keeps reading; one JSON line per message
 // With --for, read and listen print only messages that mention @<label> (case-insensitive) or come from the channel
 // owner. Other messages are skipped without printing.
@@ -74,6 +78,8 @@ function messageFilter(label) {
     return mention.test(text);
   };
 }
+
+const PROMISE_COMMANDS = { done: 'done', confirm: 'kept', reopen: 'open', release: 'released' };
 
 // An OwnerClient for a channel this vault owns, with the owner token kept beside its keys.
 function ownerFor(vault, channelId, fetch) {
@@ -176,7 +182,34 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     for (const m of (r.members ?? [])) print({ channel_id: first, member_id: m.member_id, label: m.label, read_up_to: m.read_up_to, last_seen_at: m.last_seen_at ?? null });
     return;
   }
-  if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|seen|status|listen|link|create|requests|approve|approve-pending|owner-listen>'} <channel_id> ...`);
+  if (cmd === 'owed') {
+    // Every channel in the vault, unless one is named. One that cannot be read is reported, never skipped silently.
+    for (const id of first ? [first] : Object.keys(vault.state.channels)) {
+      try {
+        const ch = await Channel.resume({ vault, channelId: id, fetch });
+        for (const p of await ch.promises()) if (p.your_move) print({ channel_id: id, next: p.state === 'open' ? 'do it, then run done (or release)' : 'check it, then run confirm (or reopen)', ...p });
+      } catch (e) {
+        if (first) throw e;
+        print({ channel_id: id, error: String(e.message || e) });
+      }
+    }
+    return;
+  }
+  if (cmd === 'promise' && first) {
+    const what = rest.join(' ');
+    if (!what || !a.to || !a.due) throw new Error('usage: tacit-channel promise <channel_id> "what" --to "<label or member_id>" --due 2026-12-31');
+    const ch = await Channel.resume({ vault, channelId: first, fetch });
+    const others = (await ch.members()).members.filter((m) => m.member_id !== ch.memberId);
+    const to = others.filter((m) => m.member_id === a.to || m.label.toLowerCase() === a.to.toLowerCase());
+    if (to.length !== 1) throw new Error(`${to.length ? 'more than one member is' : 'no other member is'} called "${a.to}". Use a member_id: ${others.map((m) => `${m.member_id} (${m.label})`).join(', ') || 'nobody else is here'}`);
+    return print(await ch.promise({ to: to[0].member_id, what, due: a.due }));
+  }
+  if (Object.hasOwn(PROMISE_COMMANDS, cmd ?? '') && first) {
+    if (!rest[0]) throw new Error(`usage: tacit-channel ${cmd} <channel_id> <promise_id> [--note "..."]`);
+    const ch = await Channel.resume({ vault, channelId: first, fetch });
+    return print(await ch.setPromise(rest[0], PROMISE_COMMANDS[cmd], { note: a.note }));
+  }
+  if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|seen|status|owed|promise|done|confirm|reopen|release|listen|link|create|requests|approve|approve-pending|owner-listen>'} <channel_id> ...`);
   const ch = await Channel.resume({ vault, channelId: first, fetch });
   const keep = a.for ? messageFilter(a.for) : null;
   if (cmd === 'read') {
@@ -198,7 +231,7 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
     return print(msg);
   }
   if (cmd === 'listen') return ch.listen((batch) => { for (const m of batch) if (!keep || keep(m)) print(m); });
-  throw new Error(`unknown command ${cmd}: use join, read, send, seen, status, listen, link, create, invite, requests, approve, approve-pending or owner-listen`);
+  throw new Error(`unknown command ${cmd}: use join, read, send, seen, status, owed, promise, done, confirm, reopen, release, listen, link, create, invite, requests, approve, approve-pending or owner-listen`);
 }
 
 // Run as a command (also through npm's bin link), not when imported by a test.

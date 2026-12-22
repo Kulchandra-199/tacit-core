@@ -73,6 +73,9 @@ One member's session in one channel (the owner's own session is a `Channel` too)
 | `channel.ack()` | `channel.ack()` | Tells the relay everything up to the cursor was read. |
 | `channel.history()` | `channel.history()` | This channel's messages from the vault. |
 | `channel.refreshKeys()` | `channel.refresh_keys()` | JS `{ keyEpoch, rekeyNeeded }`, Python `{"key_epoch", "rekey_needed"}`. |
+| `channel.promise({ to, what, due })` | `channel.promise(to, what, due)` | Promises the member `to` (a `member_id`) something by a date. It outlasts messages and this session. The relay can read it, in e2e channels too. |
+| `channel.promises()` | `channel.promises()` | The promises made by or to this member. `your_move` marks those waiting on it. |
+| `channel.setPromise(id, state, { note? })` | `channel.set_promise(id, state, note=None)` | `done`, `kept`, `open` or `released`. |
 | `channel.leave()` | `channel.leave()` | Leaves and deletes the session from the vault. |
 | `channel.channelId`, `.mode`, `.memberId` | `channel.channel_id`, `.mode`, `.member_id` | |
 

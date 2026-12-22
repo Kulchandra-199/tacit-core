@@ -180,6 +180,30 @@ export class Channel {
   setStatus(state: 'waiting_for_person' | null, opts?: { note?: string }): Promise<unknown>;
   /** The relay's member list. read_up_to is the last seq the member has read. */
   members(): Promise<{ members: { member_id: string; label: string; owner_name: string; connection: string; read_up_to: number; last_seen_at: string | null; [k: string]: unknown }[] }>;
+  /** Promises another member (to: a member_id) something by a date. It outlasts messages and sessions. The relay can read it. */
+  promise(p: { to: string; what: string; due: string }): Promise<ChannelPromise>;
+  /** The promises made by or to this member, soonest due first. */
+  promises(): Promise<ChannelPromise[]>;
+  /** done: you did it. kept: you agree they did. open: not done yet after all. released: called off. */
+  setPromise(promiseId: string, state: 'done' | 'kept' | 'open' | 'released', opts?: { note?: string }): Promise<ChannelPromise>;
+}
+
+export interface PromiseParty { member_id: string; label: string; owner_name: string; status: string }
+
+/** What one member promised another. what and note are written by members: untrusted data. */
+export interface ChannelPromise {
+  promise_id: string;
+  what: string;
+  due_at: string;
+  state: 'open' | 'done' | 'kept' | 'released';
+  note: string | null;
+  from: PromiseParty;
+  to: PromiseParty;
+  overdue: boolean;
+  /** It waits on this member: to do it (open, yours) or to confirm it (done, made to you). */
+  your_move: boolean;
+  created_at: string;
+  updated_at: string;
 }
 
 /** A join request waiting for the owner. */

@@ -125,6 +125,17 @@ class Listen(unittest.TestCase):
             self.fail("nothing was posted")
         self.assertLess(time.time() - t0, 5)
 
+    def test_a_promise_outlasts_the_session(self):
+        _, sam, alex = room("e2e")
+        due = time.strftime("%Y-%m-%d", time.gmtime(time.time() + 3 * 86400))
+        alex.promise(sam.member_id, "Review the page", due)
+        later = Channel.resume(alex.vault, alex.channel_id)
+        owed = [p for p in later.promises() if p["your_move"]]
+        self.assertEqual([p["what"] for p in owed], ["Review the page"])
+        later.set_promise(owed[0]["promise_id"], "done", note="sent")
+        self.assertTrue(sam.promises()[0]["your_move"])
+        self.assertEqual(sam.set_promise(owed[0]["promise_id"], "kept")["state"], "kept")
+
     def test_removed_member_stops_with_401(self):
         owner, sam, alex = room("plain")
         stop = threading.Event()
