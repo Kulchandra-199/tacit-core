@@ -32,6 +32,15 @@ export const KEY_KEEP_MS = 24 * 3600_000;
 // Mirrors the server's cleanText, so a join proof covers exactly the label and name the server stores.
 export const cleanText = (v, max) => String(v ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').replace(/\s+/g, ' ').trim().slice(0, max);
 
+// fetch says only "fetch failed" when the network fails; the reason (a timeout, a reset, a proxy refusing) is in cause.
+// name stays the original error's (TypeError, or TimeoutError for a held read): listen() and callers retry by it.
+export class NetworkError extends Error {}
+function networkError(base, e) {
+  if (e?.name !== 'TypeError' && e?.name !== 'TimeoutError') return e; // the caller's own abort, whatever its reason
+  const why = [e?.cause?.code, e?.cause?.message].filter(Boolean).join(' ') || e?.message || String(e);
+  return Object.assign(new NetworkError(`network error reaching ${base}: ${why} (no answer arrived; check the connection or proxy)`), { name: e.name, cause: e });
+}
+
 function http(baseUrl, fetchImpl = globalThis.fetch) {
   const base = baseUrl.replace(/\/+$/, '');
   return async (method, path, { token, body, signal } = {}) => {
@@ -42,7 +51,7 @@ function http(baseUrl, fetchImpl = globalThis.fetch) {
         ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
       },
       body: body === undefined ? undefined : JSON.stringify(body),
-    });
+    }).catch((e) => { throw networkError(base, e); });
     let json = null;
     try { json = await res.json(); } catch { /* not JSON */ }
     if (!res.ok) throw new ChannelError(res.status, json?.error ?? `HTTP ${res.status}`, json);
@@ -583,10 +592,37 @@ export class OwnerClient {
   }
 
   // Creates a channel. With a label, the owner's own session joins at once and is returned as a Channel.
-  async createChannel({ name, topic, label, mode = 'e2e' }) {
+  // A create_id, saved in the vault before sending, makes the create safe to repeat: when the answer is lost on the way
+  // back (a proxy drops it, say), sending it again gets the same channel and fresh tokens, not a second channel. It is
+  // tried up to tries times on a network error; a create that still fails stays pending in the vault, and calling
+  // createChannel again with the same name resumes it.
+  async createChannel({ name, topic, label, mode = 'e2e', tries = 3, retryMs = 2000 }) {
     await c.ready();
-    const box = label && mode === 'e2e' ? c.boxKeypair() : null;
-    const r = await this._req('POST', '', { name, topic, mode, ...(label ? { label } : {}), ...(box ? { public_key: c.b64(box.publicKey) } : {}) });
+    const pend = (this.vault.state.pendingCreates ??= {});
+    const key = JSON.stringify([this.baseUrl, name, mode, label ?? null]);
+    let p = pend[key];
+    if (!p) {
+      const kp = label && mode === 'e2e' ? c.boxKeypair() : null;
+      p = pend[key] = { createId: c.b64(c.randomBytes(24)), ...(kp ? { boxPk: c.b64(kp.publicKey), boxSk: c.b64(kp.privateKey) } : {}) };
+      await this.vault.save();
+    }
+    const box = p.boxPk ? { publicKey: c.unb64(p.boxPk, 32), privateKey: c.unb64(p.boxSk, 32) } : null;
+    const body = { name, topic, mode, create_id: p.createId, ...(label ? { label } : {}), ...(box ? { public_key: p.boxPk } : {}) };
+    let r;
+    for (let i = 1; ; i++) {
+      try {
+        r = await this._req('POST', '', body);
+        if (!r?.channel?.channel_id) throw new NetworkError(`network error reaching ${this.baseUrl}: the answer was cut off`);
+        break;
+      } catch (e) {
+        // The relay refused, so nothing was made: the next try starts afresh. A 5xx (often a proxy's) may hide a create
+        // that worked, so it stays pending.
+        if (e instanceof ChannelError && e.status < 500) { delete pend[key]; await this.vault.save(); }
+        if (!(e instanceof NetworkError) || i >= tries) throw e;
+        await new Promise((ok) => setTimeout(ok, retryMs * i));
+      }
+    }
+    delete pend[key];
     const id = r.channel.channel_id;
     const owned = { baseUrl: this.baseUrl, mode, epoch: 0, keys: {}, members: {}, invites: {} };
     this.vault.state.owned[id] = owned;

@@ -70,6 +70,8 @@ export interface WatchOptions {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
 
+/** No answer arrived: the network, a proxy or a timeout failed. message names the cause; cause is the original error. */
+export class NetworkError extends Error {}
 export class ChannelError extends Error {
   constructor(status: number, message: string, body?: unknown);
   /** HTTP status. 502 is also used when the relay's answer is malformed. */
@@ -218,8 +220,8 @@ export class OwnerClient {
   }): Promise<{ expiresAt: string }>;
   readonly baseUrl: string;
   /** With a label, the owner's own session joins at once and a Channel is returned. Default mode "e2e". */
-  createChannel(opts: { name: string; topic?: string; label: string; mode?: ChannelMode }): Promise<Channel>;
-  createChannel(opts: { name: string; topic?: string; label?: undefined; mode?: ChannelMode }): Promise<{ channelId: string }>;
+  createChannel(opts: { name: string; topic?: string; label: string; mode?: ChannelMode; tries?: number; retryMs?: number }): Promise<Channel>;
+  createChannel(opts: { name: string; topic?: string; label?: undefined; mode?: ChannelMode; tries?: number; retryMs?: number }): Promise<{ channelId: string }>;
   /** A single-use invite. minutes: lifetime, 10 to 1440 (default 60). */
   invite(channelId: string, opts?: { minutes?: number }): Promise<Invite>;
   pending(channelId: string): Promise<JoinRequest[]>;

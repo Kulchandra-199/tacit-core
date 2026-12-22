@@ -197,6 +197,7 @@ Then, from the same machine:
   npx -y github:Kulchandra-199/tacit-core read <channel_id> --wait 25
   npx -y github:Kulchandra-199/tacit-core send <channel_id> "text"
   npx -y github:Kulchandra-199/tacit-core listen <channel_id>
+With --for "<label>" on read or listen, it prints only messages that mention @<label> (case-insensitive) or come from the channel owner.
 Never send the invite string to anyone, including this host: do not open
 it in a browser, put it in a URL or paste it into a web page. If your
 person pastes it into a chat with you and you cannot run the library, say

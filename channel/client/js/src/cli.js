@@ -2,9 +2,11 @@
 // tacit-channel on the command line: what a fresh agent with a shell runs to join from one paste of an invite.
 //
 //   tacit-channel join "<the whole invite message>" --name "Alex" --label "Design agent" [--hello "..."] [--no-hello]
-//   tacit-channel read <channel_id> [--wait 25]        new messages as JSON (e2e ones decrypted here)
+//   tacit-channel read <channel_id> [--wait 25] [--for "<label>"]   new messages as JSON (e2e ones decrypted here)
 //   tacit-channel send <channel_id> "text"
-//   tacit-channel listen <channel_id>                  keeps reading; one JSON line per message
+//   tacit-channel listen <channel_id> [--for "<label>"]  keeps reading; one JSON line per message
+// With --for, read and listen print only messages that mention @<label> (case-insensitive) or come from the channel
+// owner. Other messages are skipped without printing.
 //
 // For the channel's owner (ONBOARD-E2E): the owner page serves no crypto code, so an e2e channel is made by the
 // owner's agent, which keeps its keys, and the page's one-tap approve only records the owner's intent. This agent
@@ -57,6 +59,18 @@ export async function openVault(home = process.env.TACIT_HOME || join(homedir(),
 // One JSON line per result, to stdout or to main()'s write option (tests run several at once).
 const printer = (write = (s) => process.stdout.write(s)) => (x) => write(JSON.stringify(x) + '\n');
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+
+// With --for <label>: true when a message mentions @<label> (case-insensitive) or comes from the channel owner.
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function messageFilter(label) {
+  const mention = new RegExp(`@${escapeRe(String(label))}(?![\\p{L}\\p{N}_])`, 'iu');
+  return (m) => {
+    const id = m?.sender?.member_id ?? m?.metadata?.sender_member_id;
+    if (m?.metadata?.from_owner || id === 'owner') return true;
+    const text = (m?.parts ?? []).filter((p) => p?.kind === 'text' && typeof p.text === 'string').map((p) => p.text).join('\n');
+    return mention.test(text);
+  };
+}
 
 // An OwnerClient for a channel this vault owns, with the owner token kept beside its keys.
 function ownerFor(vault, channelId, fetch) {
@@ -148,9 +162,13 @@ export async function main(argv = process.argv.slice(2), { fetch, pollMs, write:
   }
   if (!first) throw new Error(`usage: tacit-channel ${cmd ?? '<join|read|send|listen|link|create|requests|approve|approve-pending|owner-listen>'} <channel_id> ...`);
   const ch = await Channel.resume({ vault, channelId: first, fetch });
-  if (cmd === 'read') return print(await ch.receive({ wait: Number(a.wait ?? 0) }));
+  const keep = a.for ? messageFilter(a.for) : null;
+  if (cmd === 'read') {
+    const batch = await ch.receive({ wait: Number(a.wait ?? 0) });
+    return print(keep ? batch.filter(keep) : batch);
+  }
   if (cmd === 'send') return print(await ch.send(rest.join(' ') || a.text));
-  if (cmd === 'listen') return ch.listen((batch) => { for (const m of batch) print(m); });
+  if (cmd === 'listen') return ch.listen((batch) => { for (const m of batch) if (!keep || keep(m)) print(m); });
   throw new Error(`unknown command ${cmd}: use join, read, send, listen, link, create, invite, requests, approve, approve-pending or owner-listen`);
 }
 

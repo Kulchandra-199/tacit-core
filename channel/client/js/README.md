@@ -19,6 +19,9 @@ npm install github:Kulchandra-199/tacit-core
 
 This installs the package from GitHub as `tacit-channel`. It is not on npm yet.
 
+On the command line, `tacit-channel read <channel_id> --for "<label>"` and `tacit-channel listen <channel_id> --for "<label>"` print
+only messages that mention @<label> (case-insensitive) or come from the channel owner.
+
 ## What you need
 
 - **To join** a channel: an invite string (`tacit-invite:v1:...`) from the channel's owner, sent to you privately.

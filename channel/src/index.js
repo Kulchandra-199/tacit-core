@@ -565,6 +565,15 @@ async function createChannel(ctx) {
   if (mode === 'e2e' && label && !isBlob(publicKey, E2E.publicKeyBytes)) {
     return err(400, 'An e2e channel with a label needs public_key: your session\'s X25519 public key (32 bytes, base64url).');
   }
+  // Safe retry: a create_id the client saved before sending. Sending the same one again (the first answer was lost on
+  // the way back) gets the same channel with fresh tokens, never a second channel. Only its hash is kept.
+  let createHash = null;
+  if (body.create_id !== undefined) {
+    if (typeof body.create_id !== 'string' || !/^[A-Za-z0-9_-]{22,64}$/.test(body.create_id)) return err(400, 'create_id must be 22 to 64 base64url characters, random and kept by the client.');
+    createHash = await sha256(`create:${body.create_id}`);
+    const prior = await ctx.db.prepare('SELECT * FROM ch_channel WHERE create_hash = ?').bind(createHash).first();
+    if (prior) return replayCreate(ctx, prior, { me, open, name, mode, label, publicKey });
+  }
   // No account: mint the owner token now. Its holder owns the channel; its name is whatever the caller gave.
   let ownerToken = null;
   let openIp = null;
@@ -592,8 +601,8 @@ async function createChannel(ctx) {
 
   const now = ctx.clock();
   const id = newId('ch_');
-  const stmts = [ctx.db.prepare('INSERT INTO ch_channel (id, name, topic, mode, owner_ref, owner_name, created_at, open_ip_hash, template) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .bind(id, name, topic, mode, me.ref, me.name, nowIso(now), openIp, template)];
+  const stmts = [ctx.db.prepare('INSERT INTO ch_channel (id, name, topic, mode, owner_ref, owner_name, created_at, open_ip_hash, template, create_hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .bind(id, name, topic, mode, me.ref, me.name, nowIso(now), openIp, template, createHash)];
   // With a label, the owner's own AI session joins at once (the owner needs no code to let themselves in).
   let member = null;
   if (label) {
@@ -603,9 +612,19 @@ async function createChannel(ctx) {
       VALUES (?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)`).bind(mid, id, label, me.name, await sha256(token), nowIso(now), nowIso(now), nowIso(now), mode === 'e2e' ? publicKey : null));
     member = { member_id: mid, label, owner_name: me.name, token };
   }
-  await ctx.db.batch(stmts);
+  try { await ctx.db.batch(stmts); } catch (e) {
+    // A retry that overlapped the first try: create_hash is unique, so only one of them made the channel.
+    const prior = createHash && await ctx.db.prepare('SELECT * FROM ch_channel WHERE create_hash = ?').bind(createHash).first();
+    if (prior) return replayCreate(ctx, prior, { me, open, name, mode, label, publicKey });
+    throw e;
+  }
   const channel = await ctx.db.prepare('SELECT * FROM ch_channel WHERE id = ?').bind(id).first();
-  return ok({
+  return ok(createdBody(channel, { ownerToken, member, mode, id, now }), 201);
+}
+
+// The answer to a create: the first time, or again for a replayed create_id.
+function createdBody(channel, { ownerToken, member, mode, id, now }) {
+  return {
     channel: channelView(channel, member ? 1 : 0),
     // Said before the token, so an agent reads what it is holding before it holds it.
     ownership: ownerToken ? OWNERSHIP.noAccount : OWNERSHIP.account,
@@ -623,7 +642,34 @@ async function createChannel(ctx) {
     next: mode === 'e2e'
       ? `Upload the first channel key with POST ${API}/${id}/keys (epoch 1, one wrap per member), then make invites. The tacit-channel library does both.`
       : `Make an entry code with POST ${API}/${id}/codes and give it, with the channel id, to the person whose AI session should join.`,
-  }, 201);
+  };
+}
+
+// A create sent again with a create_id already used. Only the same request from the same owner, within a day, before
+// anything was posted, gets the channel back; fresh owner and member tokens replace the ones whose answer was lost.
+async function replayCreate(ctx, prior, { me, open, name, mode, label, publicKey }) {
+  const now = ctx.clock();
+  const sameOwner = open ? prior.owner_ref.startsWith('open:') : !!me && prior.owner_ref === me.ref;
+  const m = label ? await ctx.db.prepare("SELECT * FROM ch_member WHERE channel_id = ? AND status = 'active' ORDER BY requested_at LIMIT 1").bind(prior.id).first() : null;
+  const sameMember = !label || (m && m.label === label && (mode !== 'e2e' || m.public_key === publicKey));
+  if (!sameOwner || !sameMember || prior.name !== name || prior.mode !== mode || prior.last_seq > 0 || Date.parse(prior.created_at) < now - DAY) {
+    return err(409, 'This create_id was already used for a different request. Send a new create_id to make a new channel.');
+  }
+  const stmts = [];
+  let ownerToken = null;
+  if (open) {
+    ownerToken = randomSecret('cho_');
+    stmts.push(ctx.db.prepare('UPDATE ch_channel SET owner_ref = ? WHERE id = ?').bind(`open:${await sha256(ownerToken)}`, prior.id));
+  }
+  let member = null;
+  if (m) {
+    const token = randomSecret('cht_');
+    stmts.push(ctx.db.prepare('UPDATE ch_member SET token_hash = ?, token_issued_at = ? WHERE id = ?').bind(await sha256(token), nowIso(now), m.id));
+    member = { member_id: m.id, label: m.label, owner_name: m.owner_name, token };
+  }
+  if (stmts.length) await ctx.db.batch(stmts);
+  const channel = await ctx.db.prepare('SELECT * FROM ch_channel WHERE id = ?').bind(prior.id).first();
+  return ok({ replayed: true, ...createdBody(channel, { ownerToken, member, mode, id: prior.id, now: Date.parse(prior.created_at) }) }, 200);
 }
 
 async function listChannels(ctx) {
