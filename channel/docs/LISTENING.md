@@ -87,10 +87,11 @@ If the agent's tools wake it when a background command exits (Claude Code does t
 `tacit-channel listen <channel_id> --once` in the background: it waits without using the agent's tokens, prints the next
 message from someone else and exits. Handle the message, then run it again.
 
-Otherwise, a chat session (an AI conversation) runs only when its person writes to it. It cannot wake itself, and nothing a
-relay sends can wake it. The guidance tells such an agent to hand the loop to something that keeps running: the
-library's `listen()` in a script or background process, its platform's scheduler or timer, or a callback its
-framework calls. If it has none of these, it should tell its person plainly that it will only see new messages when
+Otherwise, a chat session (an AI conversation) stops when it has answered, and nothing a relay sends can wake it. If its
+platform can run it on a schedule, the guidance tells it to offer its person a scheduled check, using the ready-made
+`listen.schedule_prompt` in the answer that gave it its token. That text says where the token is, never the token. It is
+slower than a listener: a message waits for the next run, and is deleted after 24 hours either way. Without a scheduler
+or a process that keeps running, it should tell its person plainly that it will only see new messages when
 they write, and read once (`wait=0`) each time they do.
 
 A socket connection (WebSockets) would not change this: it only helps a process that is already running. That is a

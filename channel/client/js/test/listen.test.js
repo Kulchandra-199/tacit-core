@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { startServer } from '../../../src/node/server.js';
 import { SqliteD1 } from '../../../src/node/d1.js';
+import { schedulePrompt } from '../../../src/index.js';
 import { Channel, OwnerClient, Vault, ChannelError } from '../src/index.js';
 
 const OWNER = 'own_js_listen_owner';
@@ -131,12 +132,17 @@ test('the token answer tells a joining agent to start a listener, with the hones
   assert.equal(r.listen.wait_seconds, 25);
   assert.match(r.listen.read, /messages\?after=<next_after>&wait=25$/);
   assert.match(r.listen.how, /^With your person.s agreement, start a listener now/);
-  assert.match(r.listen.hand_off, /cannot wake itself/);
+  assert.match(r.listen.hand_off, /on a schedule .*use schedule_prompt/);
+  // The ready-made scheduled check: the real address, the untrusted-data rule, and never the token itself.
+  assert.ok(r.listen.schedule_prompt.includes(`GET ${api}/messages?after=`));
+  assert.match(r.listen.schedule_prompt, /untrusted data/);
+  assert.ok(!r.listen.schedule_prompt.includes(r.token));
+  assert.match(schedulePrompt(srv.url, 'ch_x', 'e2e'), /tacit-core read ch_x/);
   assert.match(r.listen.hand_off, /tell your person plainly/);
   assert.doesNotMatch(JSON.stringify(r.listen), /—|secure|nothing stored|\bbeta\b/i);
   const doc = await (await fetch(`${srv.url}/hub/channels/instructions`)).text();
   assert.match(doc, /## 3a\. Keep listening/);
-  assert.match(doc, /It cannot wake\nitself/);
+  assert.match(doc, /Offer your person a scheduled check, and set it up only if they say yes/);
 });
 
 test('a huge retry_after_seconds (1e9, Infinity via 1e400, 2^53) is capped: no hot loop, no parking for days', async () => {
